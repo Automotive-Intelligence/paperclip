@@ -10,7 +10,7 @@ Behavior:
   1. If `scripts/SHOOT_<next-tuesday>.md` already exists in avo-telemetry
      (hand-authored, e.g. the founding slate), email THAT verbatim. Human
      sheets always win; the engine never overwrites one.
-  2. Otherwise generate 5 scripts (one per brand) with llm_json against the
+  2. Otherwise generate one script per LIVE brand (_BRANDS) with llm_json against the
      file-84 5-part structure + per-brand file-107 pillar + file-117 format
      constraints, run the deterministic gate, retry once with the violations
      fed back, then commit + email.
@@ -21,9 +21,9 @@ Behavior:
 Gate (deterministic, absolute on purpose — nuanced rules rot):
   no em-dash anywhere · every script carries all 5 parts · combined script
   length 100-230 words · no "$"-figures, no percent-stat other than the
-  take-QC'd Invoca 3% line · no #fyp/#viral/#foryou · Book'd carries no
-  income/earnings/outcome/guarantee language · title must not overlap an
-  existing shot script (token-Jaccard).
+  take-QC'd Invoca 3% line · no #fyp/#viral/#foryou · no script for a
+  STOPPED brand (BAE, Book'd) · title must not overlap an existing shot
+  script (token-Jaccard).
 """
 from __future__ import annotations
 
@@ -51,7 +51,13 @@ _EM_DASH = "—"
 _BANNED_TAGS_RE = re.compile(r"#(?:fyp|viral|foryou)\b", re.I)
 _PCT_RE = re.compile(r"\d+(?:\.\d+)?\s*(?:%|percent)", re.I)
 _DOLLAR_RE = re.compile(r"\$\s*\d")
-_BOOKD_BANNED_RE = re.compile(r"\b(?:income|earn(?:ings)?|guarantee[ds]?)\b", re.I)
+# STOPPED programs (Michael, 2026-11-23, confirmed 11-29): Build Agent Empire and
+# Book'd are out of the rotation for good. Their old scripts stay in the archive;
+# the engine never writes a new one, never feeds their old angles to the model,
+# and the gate rejects any script that comes back carrying either brand.
+_STOPPED_PREFIXES = ("bae_", "bookd_")
+_STOPPED_BRAND_RE = re.compile(
+    r"\bbae\b|book.?d\b|agent\s*empire", re.I)
 _ALLOWED_PCTS = {"3%", "3 percent"}  # the take-QC'd Invoca voicemail line, only
 
 _SCRIPT_PARTS = ("hook", "meat", "climax", "comment_ask", "follow_ask")
@@ -67,8 +73,7 @@ def _money_pages() -> Dict[str, List[str]]:
          "config" / "slipstream_brands.yaml").read_text())
     out = {}
     for slug, key in (("autointelligence", "avi"), ("aiphoneguy", "aipg"),
-                      ("worshipdigital", "wd"), ("agentempire", "bae"),
-                      ("bookd", "bookd")):
+                      ("worshipdigital", "wd")):
         b = cfg["brands"].get(slug) or {}
         dom = b.get("domain", "")
         out[key] = [f"https://{dom}{p}" for p in (b.get("money_pages") or [])]
@@ -90,14 +95,6 @@ _BRANDS: List[Dict[str, str]] = [
      "pillar": "file 107 WD: is your marketing actually working / the free sample",
      "world": "a real small business; kitchen table, plain office; founder-next-door",
      "voice": "transparent, owner-to-owner, anti-buzzword; founder run"},
-    {"key": "bae", "name": "BAE", "format": "on camera",
-     "pillar": "file 107 BAE: building in the margins of a day job",
-     "world": "6:40am home desk, coffee, terminal, real bugs; tee or hoodie",
-     "voice": "builder field-notes, honest, ledger-only numbers, no income claims"},
-    {"key": "bookd", "name": "BOOK'D", "format": "on camera",
-     "pillar": "file 107 Book'd: speed-to-lead / the compliance moat",
-     "world": "agent-professional desk; Michael fronts as co-founder",
-     "voice": "plain, agent-to-agent; NEVER pricing, NEVER income/earnings/outcome/guarantee claims"},
 ]
 
 
@@ -130,8 +127,9 @@ def list_existing_titles(token: str) -> List[str]:
                      headers=_gh_headers(token), timeout=30)
     r.raise_for_status()
     names = [f["name"][:-3] for f in r.json() if f["name"].endswith(".md")]
-    return [re.sub(r"^(?:aipg|avi|bae|bookd|wd)_\d+_", "", n).replace("_", " ")
-            for n in names if not n.startswith("SHOOT")]
+    return [re.sub(r"^(?:aipg|avi|wd)_\d+_", "", n).replace("_", " ")
+            for n in names
+            if not n.startswith("SHOOT") and not n.lower().startswith(_STOPPED_PREFIXES)]
 
 
 # ---------------------------------------------------------------- the gate
@@ -167,8 +165,8 @@ def gate_videos(videos: List[Dict[str, Any]], existing_titles: List[str]) -> Lis
                 v.append(f"{label}: unapproved stat '{m}' (only the Invoca 3% line is take-QC'd)")
         if _BANNED_TAGS_RE.search(blob):
             v.append(f"{label}: banned hashtag (#fyp/#viral/#foryou)")
-        if vid.get("brand", "").lower() in ("bookd", "book'd") and _BOOKD_BANNED_RE.search(blob):
-            v.append(f"{label}: Book'd compliance language (income/earnings/guarantee)")
+        if _STOPPED_BRAND_RE.search(str(vid.get("brand", ""))):
+            v.append(f"{label}: stopped brand (BAE and Book'd are out of the rotation)")
         dest = str(vid.get("destination", ""))
         if "https://" not in dest and not re.search(r"\d{3}[)\-.\s]\s*\d{3}[-.\s]\d{4}", dest):
             v.append(f"{label}: destination {dest!r} is not a real URL or tracked "
@@ -182,10 +180,10 @@ def gate_videos(videos: List[Dict[str, Any]], existing_titles: List[str]) -> Lis
 
 # ---------------------------------------------------------------- generate
 _SYSTEM = """You write 60-second social video scripts for a founder-operator, Michael, who
-sells cars six days a week and runs five brands. Anti-guru, anti-hype, operator voice.
+sells cars six days a week and runs several brands. Anti-guru, anti-hype, operator voice.
 Absolute rules: NO em-dashes anywhere. NO statistics except the one cleared line
 (fewer than 3% of callers leave a voicemail, Invoca). NO pricing or dollar figures.
-Book'd: no income, earnings, outcome, or guarantee language. Every script uses the
+Every script uses the
 5-part structure: hook (pattern interrupt, 1-2 sentences), meat (3-5 sentences of
 value), climax (the payoff line), comment_ask (one question inviting buyers AND
 non-buyers), follow_ask (ends with: For more like this, follow BRAND). Total 140-190
@@ -199,7 +197,7 @@ max 6, never #fyp #viral #foryou."""
 
 
 def generate_videos(existing_titles: List[str], week_note: str = "") -> List[Dict[str, Any]]:
-    """One call PER BRAND, not one call for all five.
+    """One call PER BRAND, not one call for the whole sheet.
 
     Asking for five complete scripts (5-part structure + 8 deliverables each) in
     a single response exhausted the token budget: the model returned
@@ -262,8 +260,7 @@ def render_sheet(videos: List[Dict[str, Any]], shoot: date, dedupe_names: List[s
          f"(~{max(2, round(len(videos) * 1.5))} min total)", "",
          "**Dedupe verified against:** " + ", ".join(sorted(dedupe_names)[:40]), "",
          "**Rules:** restarts fine, the flub engine keeps the last read. No em-dashes. "
-         "Only take-QC'd stats. No pricing on camera. Book'd: no income, earnings, "
-         "outcome, or guarantee claims.", "", "---", ""]
+         "Only take-QC'd stats. No pricing on camera.", "", "---", ""]
     for i, v in enumerate(videos, 1):
         cap = v.get("captions") or {}
         L += [f"## {i}. {v.get('brand', '?').upper()} · {str(v.get('stage', '?')).upper()} · "
