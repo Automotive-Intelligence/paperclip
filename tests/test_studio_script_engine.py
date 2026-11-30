@@ -72,9 +72,44 @@ def test_gate_catches_banned_hashtag():
     assert any("banned hashtag" in x for x in se.gate_videos([v], []))
 
 
-def test_gate_catches_bookd_compliance_language():
-    v = _video(brand="bookd", meat=_video()["meat"] + " Agents earn more with this.")
-    assert any("compliance language" in x for x in se.gate_videos([v], []))
+def test_gate_rejects_any_script_for_a_stopped_brand():
+    for brand in ("bae", "BAE", "bookd", "BOOK'D", "Book\u2019d", "Build Agent Empire"):
+        out = se.gate_videos([_video(brand=brand)], [])
+        assert any("stopped brand" in x for x in out), brand
+    for brand in ("avi", "AIPG", "WD", "WORSHIP DIGITAL"):
+        assert not any("stopped brand" in x for x in se.gate_videos([_video(brand=brand)], []))
+
+
+def test_rotation_is_the_live_brands_only():
+    assert [b["key"] for b in se._BRANDS] == ["avi", "aipg", "wd"]
+    assert set(se._money_pages()) == {"avi", "aipg", "wd"}
+
+
+def test_generate_asks_the_model_for_live_brands_only():
+    """The Sunday entry point's generator: one call per brand, none for BAE or
+    Book'd, and neither name reaches the model in any prompt."""
+    calls = []
+
+    def fake(system, user, **k):
+        calls.append(system + "\n" + user)
+        return {"videos": [_video()]}
+
+    with mock.patch.object(se, "llm_json", side_effect=fake):
+        vids = se.generate_videos(["missed call math"])
+    assert len(vids) == len(calls) == 3
+    for c in calls:
+        assert not se._STOPPED_BRAND_RE.search(c), c
+
+
+def test_dedupe_list_skips_stopped_brand_scripts():
+    files = [{"name": n} for n in (
+        "SHOOT_2026-11-24.md", "avi_01_integration_tax.md", "aipg_02_missed_call_math.md",
+        "wd_02_jargon_hides.md", "bae_01_cost_of_22_agents.md",
+        "bookd_01_why_leads_go_cold.md", "notes.txt")]
+    resp = mock.Mock(json=lambda: files, raise_for_status=lambda: None)
+    with mock.patch.object(se.requests, "get", return_value=resp):
+        got = se.list_existing_titles("tok")
+    assert got == ["integration tax", "missed call math", "jargon hides"]
 
 
 def test_gate_catches_title_overlap_with_shot_library():
