@@ -21,7 +21,8 @@ Behavior:
 Gate (deterministic, absolute on purpose — nuanced rules rot):
   no em-dash anywhere · every script carries all 5 parts · combined script
   length 100-230 words · no "$"-figures, no percent-stat other than the
-  take-QC'd Invoca 3% line · no #fyp/#viral/#foryou · no script for a
+  take-QC'd Invoca 3% line · no #fyp/#viral/#foryou · Equity Pulse carries no
+  pre-approved/guaranteed/never-sell language · no script for a
   STOPPED brand (BAE, Book'd) · title must not overlap an existing shot
   script (token-Jaccard).
 """
@@ -58,6 +59,11 @@ _DOLLAR_RE = re.compile(r"\$\s*\d")
 _STOPPED_PREFIXES = ("bae_", "bookd_")
 _STOPPED_BRAND_RE = re.compile(
     r"\bbae\b|book.?d\b|agent\s*empire", re.I)
+# Equity Pulse (added 2026-11-30, Michael): FTC-sensitive offer words, and the
+# privacy promise the brand must not keep repeating in new copy.
+_EP_BRAND_RE = re.compile(r"equity\s*pulse|\bep\b", re.I)
+_EP_BANNED_RE = re.compile(
+    r"\bpre-?\s?approved\b|\bguarantee[ds]?\b|\bnever\s+sell(?:s|ing)?\b", re.I)
 _ALLOWED_PCTS = {"3%", "3 percent"}  # the take-QC'd Invoca voicemail line, only
 
 _SCRIPT_PARTS = ("hook", "meat", "climax", "comment_ask", "follow_ask")
@@ -73,11 +79,33 @@ def _money_pages() -> Dict[str, List[str]]:
          "config" / "slipstream_brands.yaml").read_text())
     out = {}
     for slug, key in (("autointelligence", "avi"), ("aiphoneguy", "aipg"),
-                      ("worshipdigital", "wd")):
+                      ("worshipdigital", "wd"), ("equitypulse", "ep")):
         b = cfg["brands"].get(slug) or {}
         dom = b.get("domain", "")
-        out[key] = [f"https://{dom}{p}" for p in (b.get("money_pages") or [])]
+        out[key] = ([f"https://{dom}{p}" for p in (b.get("money_pages") or [])]
+                    or list(_FALLBACK_PAGES.get(key, [])))
     return out
+
+
+# Equity Pulse is not in slipstream_brands.yaml on main yet (it arrives with the
+# Slipstream EP PR). Until it does, these are its real routes, checked live
+# 2026-11-30; "/?start=1" opens the free sign-up. The config wins once it exists.
+_FALLBACK_PAGES = {"ep": ["https://getequitypulse.com/?start=1",
+                          "https://getequitypulse.com/methodology",
+                          "https://getequitypulse.com/learn"]}
+
+# Angles already shot or scripted OUTSIDE the avo-telemetry scripts dir. Equity
+# Pulse founder clips live in its own brand folder, so the filename dedupe below
+# cannot see them; without this list the engine would rewrite a story Michael
+# has already told on camera.
+_SHOT_ELSEWHERE = [
+    "the 8000 dollar belief gap", "two numbers payoff and value",
+    "one in ten know their payoff", "armadillo value moves",
+    "the extra 100 a month", "two different lines credit vs value",
+    "what i built", "the 10 day payoff", "the seven day offer",
+    "rolling the gap", "why a range not a price",
+    "founder story miles equal dollars", "product intro walkthrough",
+]
 
 
 _PHONE = {"aipg": "(817) 670-9689"}   # the ONE tracked rail Meta counts itself
@@ -95,6 +123,23 @@ _BRANDS: List[Dict[str, str]] = [
      "pillar": "file 107 WD: is your marketing actually working / the free sample",
      "world": "a real small business; kitchen table, plain office; founder-next-door",
      "voice": "transparent, owner-to-owner, anti-buzzword; founder run"},
+    {"key": "ep", "name": "Equity Pulse", "format": "on camera",
+     "pillar": "know your number: what the car is worth against what is owed, "
+               "and what moves that gap (miles, payoff, time)",
+     "world": "phone-shot, lo-fi founder talking to the lens; the dark navy "
+              "backdrop with the two-line value-versus-payoff chart; never a "
+              "showroom, never a sales desk",
+     "voice": "ASSET LENS ONLY: the car is an asset the owner manages, like "
+              "reading a brokerage statement. Insider-translator: explain how "
+              "the numbers really work, attack opacity, never attack dealers. "
+              "Michael speaks as someone who has sold cars for over twenty "
+              "years; never name a dealership or a customer. NO sales-desk "
+              "language (no 'dealer trade', no 'thinking about trading?', no "
+              "urgency). Values are ranges, never one exact price. No dollar "
+              "figures and no statistics. NEVER say 'pre-approved' or "
+              "'guaranteed'; never say anything about selling or not selling "
+              "user data. Trust line available: 'We're not trying to buy your "
+              "car.' Tagline: 'Know your number before anyone else does.'"},
 ]
 
 
@@ -127,9 +172,10 @@ def list_existing_titles(token: str) -> List[str]:
                      headers=_gh_headers(token), timeout=30)
     r.raise_for_status()
     names = [f["name"][:-3] for f in r.json() if f["name"].endswith(".md")]
-    return [re.sub(r"^(?:aipg|avi|wd)_\d+_", "", n).replace("_", " ")
+    return [re.sub(r"^(?:aipg|avi|ep|wd)_\d+_", "", n).replace("_", " ")
             for n in names
-            if not n.startswith("SHOOT") and not n.lower().startswith(_STOPPED_PREFIXES)]
+            if not n.startswith("SHOOT") and not n.lower().startswith(_STOPPED_PREFIXES)
+            ] + _SHOT_ELSEWHERE
 
 
 # ---------------------------------------------------------------- the gate
@@ -167,6 +213,9 @@ def gate_videos(videos: List[Dict[str, Any]], existing_titles: List[str]) -> Lis
             v.append(f"{label}: banned hashtag (#fyp/#viral/#foryou)")
         if _STOPPED_BRAND_RE.search(str(vid.get("brand", ""))):
             v.append(f"{label}: stopped brand (BAE and Book'd are out of the rotation)")
+        if _EP_BRAND_RE.search(str(vid.get("brand", ""))) and _EP_BANNED_RE.search(blob):
+            v.append(f"{label}: Equity Pulse banned language "
+                     f"(pre-approved / guaranteed / never sell)")
         dest = str(vid.get("destination", ""))
         if "https://" not in dest and not re.search(r"\d{3}[)\-.\s]\s*\d{3}[-.\s]\d{4}", dest):
             v.append(f"{label}: destination {dest!r} is not a real URL or tracked "

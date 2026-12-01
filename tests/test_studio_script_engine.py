@@ -81,8 +81,8 @@ def test_gate_rejects_any_script_for_a_stopped_brand():
 
 
 def test_rotation_is_the_live_brands_only():
-    assert [b["key"] for b in se._BRANDS] == ["avi", "aipg", "wd"]
-    assert set(se._money_pages()) == {"avi", "aipg", "wd"}
+    assert [b["key"] for b in se._BRANDS] == ["avi", "aipg", "wd", "ep"]
+    assert set(se._money_pages()) == {"avi", "aipg", "wd", "ep"}
 
 
 def test_generate_asks_the_model_for_live_brands_only():
@@ -96,7 +96,8 @@ def test_generate_asks_the_model_for_live_brands_only():
 
     with mock.patch.object(se, "llm_json", side_effect=fake):
         vids = se.generate_videos(["missed call math"])
-    assert len(vids) == len(calls) == 3
+    assert len(vids) == len(calls) == 4
+    assert sum('Equity Pulse' in c.split('Angles already shot')[0] for c in calls) == 1
     for c in calls:
         assert not se._STOPPED_BRAND_RE.search(c), c
 
@@ -109,7 +110,8 @@ def test_dedupe_list_skips_stopped_brand_scripts():
     resp = mock.Mock(json=lambda: files, raise_for_status=lambda: None)
     with mock.patch.object(se.requests, "get", return_value=resp):
         got = se.list_existing_titles("tok")
-    assert got == ["integration tax", "missed call math", "jargon hides"]
+    assert got[:3] == ["integration tax", "missed call math", "jargon hides"]
+    assert got[3:] == se._SHOT_ELSEWHERE
 
 
 def test_gate_catches_title_overlap_with_shot_library():
@@ -238,3 +240,25 @@ def test_run_failure_repeat_reason_files_without_email(monkeypatch):
     assert r["ok"] is False and add.called
     assert r["failure_repeat"] is (r["error"][:120] == ("gate failed twice: " + "x" * 200)[:120])
     assert r["failure_emailed"] is (not r["failure_repeat"])
+
+
+def test_equity_pulse_has_real_destinations_even_before_the_config_lands():
+    pages = se._money_pages()["ep"]
+    assert pages and all(u.startswith("https://getequitypulse.com/") for u in pages)
+
+
+def test_gate_catches_equity_pulse_banned_language():
+    for line in ("You are pre-approved today.", "A guaranteed number.",
+                 "We never sell your information."):
+        v = _video(brand="Equity Pulse", meat=_video()["meat"] + " " + line)
+        assert any("Equity Pulse banned language" in x for x in se.gate_videos([v], [])), line
+    clean = _video(brand="Equity Pulse")
+    assert not any("Equity Pulse" in x for x in se.gate_videos([clean], []))
+    other = _video(brand="avi", meat=_video()["meat"] + " A guaranteed number.")
+    assert not any("Equity Pulse" in x for x in se.gate_videos([other], []))
+
+
+def test_already_shot_equity_pulse_angle_is_a_title_overlap():
+    v = _video(brand="Equity Pulse", title="Rolling the Gap")
+    out = se.gate_videos([v], se._SHOT_ELSEWHERE)
+    assert any("overlaps existing script" in x for x in out)
