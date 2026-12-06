@@ -212,6 +212,7 @@ def render(app: Any, scheduler: Any, existing: str = "") -> str:
      decisions BELOW the marker instead. -->
 
 **Generated:** {_now_ct()} · **Source:** live paperclip process (not source parsing, not memory)
+**Last verified against live:** {_now_ct()}
 
 > Why this file exists: on 2026-08-23, three questions about whether a piece of AVO
 > existed got three different answers (never ours / ours but retired / running in
@@ -249,9 +250,35 @@ def render(app: Any, scheduler: Any, existing: str = "") -> str:
 {_preserve_curated(existing)}"""
 
 
+_GEN_RE = re.compile(r"^\*\*Generated:\*\*.*$", re.M)
+_VERIFIED_RE = re.compile(r"^\*\*Last verified against live:\*\*.*\n?", re.M)
+
+
+def reconcile(existing: str, new: str, now: str) -> Optional[str]:
+    """Decide what to commit. Content changed -> the fresh render. Only the stamps
+    changed -> keep the old Generated line (the date the stack last changed) and
+    refresh just the Last-verified line, so a quiet week still commits proof the
+    run happened. 2026-12-06: the old version skipped quiet weeks entirely, which
+    left the file reading "Generated 11-16" for three weeks and looking dead."""
+    if not existing:
+        return new
+    strip = lambda t: _VERIFIED_RE.sub("", _GEN_RE.sub("", t)).strip()
+    if strip(existing) != strip(new):
+        return new
+    line = f"**Last verified against live:** {now}\n"
+    if _VERIFIED_RE.search(existing):
+        out = _VERIFIED_RE.sub(line, existing, count=1)
+    else:
+        m = _GEN_RE.search(existing)
+        if not m:
+            return None
+        out = existing[:m.end()] + "\n" + line.rstrip("\n") + existing[m.end():]
+    return None if out == existing else out
+
+
 def build(app: Any, scheduler: Any, *, commit: bool = True) -> Dict[str, Any]:
-    """Regenerate the inventory and commit it to avo-telemetry. Idempotent: if nothing
-    but the timestamp changed, skip the commit so the file's history stays meaningful."""
+    """Regenerate the inventory and commit it to avo-telemetry. Content changes commit
+    the fresh render; a quiet week commits only a refreshed Last-verified line."""
     token = (os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
              or os.getenv("SLIPSTREAM_GH_TOKEN") or "").strip()
     if not token:
@@ -262,12 +289,7 @@ def build(app: Any, scheduler: Any, *, commit: bool = True) -> Dict[str, Any]:
     def _transform(existing: str) -> Optional[str]:
         new = render(app, scheduler, existing or "")
         result["chars"] = len(new)
-        if existing:
-            # Ignore the timestamp line when deciding whether anything really changed.
-            strip = lambda t: re.sub(r"\*\*Generated:\*\*.*", "", t)
-            if strip(existing).strip() == strip(new).strip():
-                return None
-        return new
+        return reconcile(existing or "", new, _now_ct())
 
     if not commit:
         return {"ok": True, "preview": render(app, scheduler, ""), "committed": False}

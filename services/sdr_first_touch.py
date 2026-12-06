@@ -79,7 +79,8 @@ _SEAT = "sdr_first_touch"
 _BRANDS: Dict[str, Tuple[str, str, str, bool]] = {
     "wd":    ("callingdigital",   "wd",    "Worship Digital", True),
     "avi":   ("autointelligence", "avi",   "Automotive Intelligence", False),
-    "bookd": ("bookd",            "bookd", "Book'd", False),
+    # "bookd" OUT 2026-12-06 (Michael via TP engine consolidation): AvI and WD only.
+    # "bookd": ("bookd",            "bookd", "Book'd", False),
 }
 
 # The ONLY defect claims this engine may make, keyed by the gate's verified
