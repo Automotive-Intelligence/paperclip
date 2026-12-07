@@ -138,7 +138,9 @@ def run_job(env: dict) -> dict:
     print(f"REVIEW_LOG: take={take_pathname} edit={edit} "
           f"master={urls['master_url']} sheet={urls['sheet_url']}")
 
-    entry = (f"STAGED brand={brand} take={take_pathname} master={urls['master_url']} "
+    fin = (f" finish={res.get('finish')} whisper_check={res.get('verify')}"
+           if res.get("finish") else "")
+    entry = (f"STAGED brand={brand} take={take_pathname}{fin} master={urls['master_url']} "
              f"sheet={urls['sheet_url']} :: awaiting file-133/117 + CMO gate, NOT scheduled")
     try:
         append_blob_review_log(entry, token, out_prefix)

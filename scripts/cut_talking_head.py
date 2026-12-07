@@ -102,6 +102,8 @@ def main():
     ap.add_argument("--hook", default=None)
     ap.add_argument("--cut", action="append", default=[])
     ap.add_argument("--corrections", default="")
+    ap.add_argument("--no-captions", action="store_true",
+                    help="skip the brand caption burn; a finish (e.g. eyeglass) captions instead")
     ap.add_argument("--broll", action="append", default=[],
                     help='"anchor phrase|/path/clip.mp4|in_point|dur" — cutaway starts '
                          "when he says the anchor; his audio and the captions continue")
@@ -347,8 +349,9 @@ def main():
     ins += ["-loop", "1", "-framerate", str(FPS), "-t", f"{total:.2f}", "-i", str(end_logo)]
     chain.append(f"[{idx}:v]format=rgba,fade=in:st={END_T:.2f}:d=0.5:alpha=1[el]")
     chain.append(f"[{cur}][el]overlay=(W-w)/2:700:enable='gte(t,{END_T:.2f})'[ee]"); cur, idx = "ee", idx + 1
-    ins += ["-framerate", str(FPS), "-i", str(SEQ / "f%05d.png")]
-    chain.append(f"[{cur}][{idx}:v]overlay=0:{BAND_Y}:enable='lt(t,{END_T:.2f})'[cp]"); cur, idx = "cp", idx + 1
+    if not args.no_captions:
+        ins += ["-framerate", str(FPS), "-i", str(SEQ / "f%05d.png")]
+        chain.append(f"[{cur}][{idx}:v]overlay=0:{BAND_Y}:enable='lt(t,{END_T:.2f})'[cp]"); cur, idx = "cp", idx + 1
     if hook_png:
         ins += ["-loop", "1", "-framerate", str(FPS), "-t", "3.2", "-i", str(hook_png)]
         chain.append(f"[{cur}][{idx}:v]overlay=0:170:enable='lt(t,3.0)'[hk]"); cur, idx = "hk", idx + 1
