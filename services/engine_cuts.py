@@ -55,6 +55,17 @@ PERSONA_CREW_PREFIXES = (
 )
 
 
+# Single-engine cuts, each with its own re-enable env flag and reason on the record.
+ENGINE_CUTS = {
+    # 2026-12-06, Michael (Decision 2, via Mikey): all four Instantly keys return
+    # HTTP 402, so TP Daily was blind on every brand while headlining "nothing is
+    # sending". If outbound returns on a new tool, rebuild the monitor against it.
+    "tp_daily_railway": ("TP_DAILY_ENABLED",
+                         "TP Daily cut: watches Instantly, which returns 402 on all four "
+                         "brands; rebuild against the new tool if outbound returns"),
+}
+
+
 def is_persona_crew(job_id: str) -> bool:
     return job_id in PERSONA_CREW_IDS or job_id.startswith(PERSONA_CREW_PREFIXES)
 
@@ -63,7 +74,7 @@ def apply_cuts(scheduler) -> List[str]:
     """Remove the persona crew from `scheduler`. Returns the removed ids."""
     if (os.getenv("PERSONA_CREW_ENABLED") or "").strip() == "1":
         logging.warning("[engine-cuts] PERSONA_CREW_ENABLED=1: persona crew left registered")
-        return []
+        return apply_engine_cuts(scheduler)
     removed = []
     for job in list(scheduler.get_jobs()):
         if is_persona_crew(job.id):
@@ -74,4 +85,20 @@ def apply_cuts(scheduler) -> List[str]:
                 logging.error("[engine-cuts] could not remove %s: %s", job.id, e)
     logging.info("[engine-cuts] %s: deregistered %d persona jobs: %s",
                  CUT_DATE, len(removed), ", ".join(sorted(removed)))
-    return sorted(removed)
+    return sorted(removed) + apply_engine_cuts(scheduler)
+
+
+def apply_engine_cuts(scheduler) -> List[str]:
+    """Remove each ENGINE_CUTS job unless its own env flag is set to 1."""
+    removed = []
+    ids = {j.id for j in scheduler.get_jobs()}
+    for job_id, (flag, reason) in ENGINE_CUTS.items():
+        if (os.getenv(flag) or "").strip() == "1" or job_id not in ids:
+            continue
+        try:
+            scheduler.remove_job(job_id)
+            removed.append(job_id)
+            logging.info("[engine-cuts] deregistered %s (%s)", job_id, reason)
+        except Exception as e:
+            logging.error("[engine-cuts] could not remove %s: %s", job_id, e)
+    return removed

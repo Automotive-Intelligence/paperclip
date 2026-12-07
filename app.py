@@ -3128,6 +3128,27 @@ scheduler.add_job(_ceo_brief_daily, CronTrigger(hour=_CEO_BRIEF_HOUR, minute=0, 
     id="ceo_brief_daily", name=f"CEO Brief — {_CEO_BRIEF_HOUR}:00 AM CT",
     replace_existing=True, misfire_grace_time=3600)
 
+
+# ACCOUNTING: Finance Sentinel Phase 1 (OpenRouter only). Approved by Michael
+# 2026-12-06 (Decision 3). Read-only, no LLM calls; one line per anomaly into
+# the CEO Brief "Needs you" list. 6:45 CT so it lands before the 7:00 Brief.
+# Plus one pass ~3 min after each boot so a deploy proves it live; it is
+# idempotent (daily fingerprints), so a re-run never double-files.
+def _run_finance_sentinel():
+    try:
+        from services.finance_sentinel import run as _fs_run
+        _fs_run(commit=True)
+    except Exception as e:
+        logging.error(f"[finance-sentinel] run failed: {e}")
+
+scheduler.add_job(_run_finance_sentinel, CronTrigger(hour=6, minute=45, timezone=CST),
+    id="finance_sentinel_daily", name="Finance Sentinel (Accounting) — 6:45 AM CT",
+    replace_existing=True, misfire_grace_time=3600)
+scheduler.add_job(_run_finance_sentinel, "date",
+    run_date=datetime.datetime.now(CST) + datetime.timedelta(minutes=3),
+    id="finance_sentinel_boot", name="Finance Sentinel — one pass after boot",
+    replace_existing=True, misfire_grace_time=600)
+
 # AIFB meetup date-bound reminders (T-1d + morning-of SMS to aifb-evt1
 # registrants). No-op unless AIFB_EVENT_DATE makes today a send day; evergreen
 # sequences live in GHL workflows, only calendar-keyed sends live here.
