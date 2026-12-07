@@ -78,3 +78,30 @@ def test_preview_mode_does_not_commit(monkeypatch):
     monkeypatch.setenv("SLIPSTREAM_GH_TOKEN", "t")
     out = SI.build(_App(), _Sched(), commit=False)
     assert out["committed"] is False and "preview" in out
+
+
+# 2026-12-06: quiet weeks commit a Last-verified refresh instead of skipping.
+from services.stack_inventory import reconcile as _reconcile
+
+_OLD = ("# AVO Stack Inventory\n\n**Generated:** 2026-11-16 06:20 CST · **Source:** live\n\n"
+        "| `a` | job |\n")
+
+
+def test_quiet_week_refreshes_verified_line_only():
+    new = _OLD.replace("2026-11-16 06:20", "2026-12-07 06:20").replace(
+        "· **Source:** live\n", "· **Source:** live\n**Last verified against live:** 2026-12-07 06:20 CST\n")
+    out = _reconcile(_OLD, new, "2026-12-07 06:20 CST")
+    assert out is not None
+    assert "**Generated:** 2026-11-16 06:20" in out
+    assert "**Last verified against live:** 2026-12-07 06:20 CST" in out
+    again = _reconcile(out, new, "2026-12-07 06:20 CST")
+    assert again is None  # same minute, nothing to commit
+
+
+def test_content_change_takes_fresh_render():
+    new = _OLD.replace("| `a` | job |", "| `b` | job |")
+    assert _reconcile(_OLD, new, "x") == new
+
+
+def test_first_write():
+    assert _reconcile("", "fresh", "x") == "fresh"

@@ -3335,7 +3335,8 @@ def _run_sdr_daily():
     only the three Twenty brands run. Authorized live by Michael
     2026-07-31 ("all 3 brands live") + realignment plan 2026-08-07."""
     from services.sdr_engine import run_sdr_engine
-    for brand in ("wd", "avi", "bookd"):
+    # Book'd OUT 2026-12-06 (Michael via TP engine consolidation): SDR drafts for AvI and WD only.
+    for brand in ("wd", "avi"):
         try:
             out = run_sdr_engine(brand, commit=True)
             logging.info(
@@ -4542,6 +4543,13 @@ async def lifespan(app: FastAPI):
         logging.info("[Paperclip] All river agents registered on scheduler")
     except Exception as e:
         logging.warning(f"[Paperclip] Scheduler job registration failed: {e}")
+
+    # ── Engine consolidation 2026-12-06: deregister the persona crew before start
+    try:
+        from services.engine_cuts import apply_cuts
+        apply_cuts(scheduler)
+    except Exception as e:
+        logging.error(f"[engine-cuts] apply failed: {e}")
 
     # ── Scheduler — never crash startup if APScheduler misfires
     try:

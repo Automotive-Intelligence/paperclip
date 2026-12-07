@@ -81,7 +81,7 @@ brands:
     display_name: "Agent Empire"
     business_key: agentempire
     zernio_profile: "Agent Empire"
-    enabled: true          # OAuth landed 2026-07-20 (FB + IG + YouTube connected); was zero-account
+    enabled: false         # OFF 2026-12-06 (Michael via TP engine consolidation): BAE is stopped. Was: OAuth landed 2026-07-20.
     posts_per_run: 3   # SLOWED 2026-09-03 (Michael): was 7 (daily). 3 = Mon/Wed/Fri.
     platforms: ["facebook", "instagram"]   # connected text platforms; LinkedIn/X not connected, YouTube is not a text post
     voice: "builder field-notes, honest, plain; B2C for people building agent businesses; ledger-only numbers"
@@ -90,6 +90,27 @@ brands:
     allowed_ctas:
       - "see the build at https://buildagentempire.com/10-agents"
       - "read the field notes at https://buildagentempire.com/blog"
+  agent_driveway:
+    # ADDED 2026-12-06 (TP engine consolidation), HELD. Not ready for scheduled slots:
+    #  1. Zernio has no Agent Driveway profile and no Agent Driveway accounts (checked
+    #     2026-12-06). Agent Driveway is an AvI product; its LinkedIn posts so far went
+    #     on the AvI page. Posting here means either new accounts (Michael's call) or
+    #     sharing the AvI profile's daily slots (Michael's call).
+    #  2. No fal business_key for Agent Driveway; image gen draws recognizable cars,
+    #     so this brand needs covered or unidentifiable vehicles only.
+    #  3. Standing LinkedIn rule for Agent Driveway: CTA goes in the FIRST COMMENT,
+    #     which this engine does not do yet.
+    display_name: "Agent Driveway"
+    business_key: autointelligence   # placeholder until an Agent Driveway image key exists
+    zernio_profile: "Automotive Intelligence"   # placeholder, see note 1
+    enabled: false
+    posts_per_run: 3
+    platforms: ["linkedin"]
+    voice: "plain, controlled, dealer-facing; lead with control (only the store can say yes) and the count, never with free or reach; never claim first or only"
+    themes_note: "customers' AI agents visiting dealerships, the store approves every request, counting agent visits. No recognizable OEM vehicles; show cars covered or unidentifiable."
+    allowed_ctas:
+      - "run the free Agent Readiness Check at https://agentdriveway.com/agent-readiness-check"
+      - "see how it works at https://agentdriveway.com/how-it-works"
   # book'd is intentionally NOT enabled here:
   #  - book'd: always Ryan's sign-off; tools/social_load raises NoRailError for it,
   #    so it is structurally held even if produced. Stage-and-flag only.

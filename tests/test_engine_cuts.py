@@ -1,0 +1,66 @@
+"""2026-12-06 engine consolidation: the persona crew is deregistered, engines stay."""
+import re
+from pathlib import Path
+
+from services.engine_cuts import apply_cuts, is_persona_crew
+
+APP = Path(__file__).resolve().parents[1] / "app.py"
+
+KEEP = {  # target-org engines + rails that must survive the cut
+    "studio_social_weekly", "studio_script_weekly", "slipstream_engine_mwf",
+    "media_worker_poll", "sdr_daily_railway", "sdr_first_touch_daily",
+    "growth_monitor_railway", "tp_daily_railway", "ceo_brief_daily",
+    "avo_watchdog_hourly", "cto_daily_sweep", "stack_inventory_weekly",
+    "ape_persona_executor_tick", "ape_post_snapshot_sweep",
+}
+
+
+class _Job:
+    def __init__(self, i):
+        self.id = i
+
+
+class _Sched:
+    def __init__(self, ids):
+        self.jobs = {i: _Job(i) for i in ids}
+
+    def get_jobs(self):
+        return list(self.jobs.values())
+
+    def remove_job(self, i):
+        del self.jobs[i]
+
+
+def _registered_ids():
+    src = APP.read_text()
+    ids = set(re.findall(r'id="([a-z_0-9]+)"', src))
+    for pref, hours in (("tyler_prospecting_", "30"), ("cole_outbound_", "36")):
+        ids.add(f"{pref}8{hours}")
+    return ids
+
+
+def test_keeps_every_engine():
+    assert not [k for k in KEEP if is_persona_crew(k)]
+
+
+def test_named_crew_is_cut():
+    for i in ("tyler_prospecting_830", "marcus_prospecting_1032", "ryan_data_prospecting_434",
+              "hayes_revops_1750", "cole_outbound_036", "randy_revops_4h",
+              "brenda_revops_2h", "zoe_daily_content", "sofia_daily_content",
+              "persona_wake_hourly", "axiom_ceo_nightly"):
+        assert is_persona_crew(i), i
+
+
+def test_apply_cuts_removes_only_crew(monkeypatch):
+    monkeypatch.delenv("PERSONA_CREW_ENABLED", raising=False)
+    ids = _registered_ids() | KEEP
+    s = _Sched(ids)
+    removed = apply_cuts(s)
+    assert removed and all(is_persona_crew(r) for r in removed)
+    assert KEEP <= set(s.jobs)
+
+
+def test_env_override_keeps_crew(monkeypatch):
+    monkeypatch.setenv("PERSONA_CREW_ENABLED", "1")
+    s = _Sched({"randy_revops_4h"})
+    assert apply_cuts(s) == [] and "randy_revops_4h" in s.jobs
