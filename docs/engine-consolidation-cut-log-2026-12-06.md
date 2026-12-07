@@ -90,10 +90,19 @@ Kept on purpose: `ape_persona_executor_tick` and `ape_post_snapshot_sweep` (the 
 - `studio_social_weekly`: `config/studio_social_brands.yaml` `agent_empire.enabled: false`.
 - WD stays `social_mode: export` (manual outbox), per Michael's 2026-09-03 decision that Zernio costs money. NOT changed; it's his call.
 
+## Cut 4: TP Daily deregistered (Decision 2, Michael, 2026-12-06)
+
+- `tp_daily_railway`: removed at boot by `services/engine_cuts.ENGINE_CUTS`. The code stays. To re-enable, set `TP_DAILY_ENABLED=1`.
+- Reason: all four Instantly keys (AIPG, Book'd, P&P, AvI) return HTTP 402, so it was blind on every brand while headlining "nothing is sending". The last real reading was 2026-08-21 (sent=285). If outbound returns on a new tool, rebuild the monitor against that tool.
+
+## Live verification
+
+- PR #327 (cuts 1 to 3) deployed 2026-12-06 20:27 CT. Boot log: `deregistered 69 persona jobs`, `Started 41 agent jobs`.
+
 ## Also in this change
 
 - Stack inventory: a quiet week now commits a refreshed "Last verified against live" line instead of skipping.
 - Studio Social: an `agent_driveway` entry was added HELD (`enabled: false`), with its blockers written inline.
-- Accounting: finance sentinel spec at `docs/accounting/finance-sentinel-spec-2026-12-06.md` (spec only).
+- Accounting: finance sentinel spec at `docs/accounting/finance-sentinel-spec-2026-12-06.md`. Phase 1 (OpenRouter) was approved and built 2026-12-06 as `finance_sentinel_daily`; Phases 2 and 3 are spec only.
 
-After the cut, 40 jobs remain registered (local import plus `apply_cuts`, 2026-12-06).
+

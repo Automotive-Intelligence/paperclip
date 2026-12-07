@@ -9,7 +9,7 @@ APP = Path(__file__).resolve().parents[1] / "app.py"
 KEEP = {  # target-org engines + rails that must survive the cut
     "studio_social_weekly", "studio_script_weekly", "slipstream_engine_mwf",
     "media_worker_poll", "sdr_daily_railway", "sdr_first_touch_daily",
-    "growth_monitor_railway", "tp_daily_railway", "ceo_brief_daily",
+    "growth_monitor_railway", "ceo_brief_daily",
     "avo_watchdog_hourly", "cto_daily_sweep", "stack_inventory_weekly",
     "ape_persona_executor_tick", "ape_post_snapshot_sweep",
 }
@@ -56,11 +56,22 @@ def test_apply_cuts_removes_only_crew(monkeypatch):
     ids = _registered_ids() | KEEP
     s = _Sched(ids)
     removed = apply_cuts(s)
-    assert removed and all(is_persona_crew(r) for r in removed)
+    assert removed and all(is_persona_crew(r) or r == "tp_daily_railway" for r in removed)
     assert KEEP <= set(s.jobs)
 
 
 def test_env_override_keeps_crew(monkeypatch):
     monkeypatch.setenv("PERSONA_CREW_ENABLED", "1")
-    s = _Sched({"randy_revops_4h"})
-    assert apply_cuts(s) == [] and "randy_revops_4h" in s.jobs
+    monkeypatch.delenv("TP_DAILY_ENABLED", raising=False)
+    s = _Sched({"randy_revops_4h", "tp_daily_railway"})
+    assert apply_cuts(s) == ["tp_daily_railway"] and "randy_revops_4h" in s.jobs
+
+
+def test_tp_daily_cut_and_its_own_flag(monkeypatch):
+    monkeypatch.delenv("PERSONA_CREW_ENABLED", raising=False)
+    monkeypatch.delenv("TP_DAILY_ENABLED", raising=False)
+    s = _Sched({"tp_daily_railway", "ceo_brief_daily"})
+    assert "tp_daily_railway" in apply_cuts(s) and set(s.jobs) == {"ceo_brief_daily"}
+    monkeypatch.setenv("TP_DAILY_ENABLED", "1")
+    s = _Sched({"tp_daily_railway"})
+    assert apply_cuts(s) == [] and "tp_daily_railway" in s.jobs

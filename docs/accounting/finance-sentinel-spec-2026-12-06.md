@@ -1,6 +1,6 @@
 # Finance Sentinel: ACCOUNTING's founding engine (spec, draft)
 
-Status: SPEC ONLY. Nothing built, nothing scheduled. Asked for by Michael via Mikey (AVO Team Principal), 2026-12-06.
+Status: Phase 1 (OpenRouter) APPROVED and BUILT 2026-12-06 (Michael, Decision 3): `services/finance_sentinel.py`, job `finance_sentinel_daily` at 6:45 AM CT. Approved thresholds: any day over $10, a day at 2x the 7-day average (no dollar floor), balance under $10. Phases 2 and 3 are SPEC ONLY; the subscription data source is still open. Asked for by Michael via Mikey (AVO Team Principal), 2026-12-06.
 
 ## What it does
 
