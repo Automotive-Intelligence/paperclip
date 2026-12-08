@@ -26,6 +26,32 @@ from tools.media_worker.job import run_job
 
 DEFAULT_QUEUE_PREFIX = "render_queue/"
 
+# Brand default edits for queued takes with no sidecar. Equity Pulse: EYEGLASS is the
+# locked standard (2026-12-02) and its Sadie bases arrive already assembled, so the
+# finish runs on the base as-is (Michael, 2026-12-06: Eyeglass is a finish here).
+BRAND_DEFAULT_EDITS = {
+    "ep": {"finish": "eyeglass", "skip_cut": True, "scrim": True,
+           "logo_dir": "~/Downloads/Equity Pulse/Brand Kit/logo/animated"},
+}
+
+
+def sidecar_edit(take_pathname: str, token: str) -> Optional[dict]:
+    """`<take stem>.edit.json` next to the take (e.g. written from a Studio Script
+    shoot sheet: finish, script, beats, hook, cuts). None if absent."""
+    import json, os, tempfile
+    from tools.media_worker.blob_http import blob_download
+    parent = take_pathname.rsplit("/", 1)[0] + "/" if "/" in take_pathname else ""
+    want = take_pathname[:-len(pathlib.Path(take_pathname).suffix)] + ".edit.json"
+    match = next((b for b in blob_list(parent, token) if b["pathname"] == want), None)
+    if not match:
+        return None
+    fd, tmp = tempfile.mkstemp(suffix=".json"); os.close(fd)
+    try:
+        blob_download(match["url"], tmp, token)
+        return json.loads(pathlib.Path(tmp).read_text())
+    finally:
+        os.remove(tmp)
+
 
 def list_queue(queue_prefix: str, token: str) -> List[str]:
     """Blob pathnames of the .mp4 takes under `queue_prefix`, sorted for a
@@ -85,6 +111,10 @@ def poll_once(env: dict) -> dict:
             if brand:
                 job_env["BRAND"] = brand
                 job_env.pop("EDIT_JSON", None)  # brand default; no stale per-process edit
+                edit = sidecar_edit(take, token) or BRAND_DEFAULT_EDITS.get(brand)
+                if edit:
+                    import json as _json
+                    job_env["EDIT_JSON"] = _json.dumps({**edit, "brand": brand})
             urls = run_job(job_env)
             rendered.append({"take": take, "master_url": urls.get("master_url")})
             print(f"[poll] rendered {take} -> {urls.get('master_url')}", flush=True)

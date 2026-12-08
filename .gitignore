@@ -90,3 +90,6 @@ Avo/
 # Higgsfield via assets/pp_images/MANIFEST.json. Do not bloat the repo with it.
 assets/pp_images/
 assets/*.pdf
+
+# Cutting Room: the Eyeglass logo is staged at its laptop HOME path (single source with the EP Brand Kit), 2026-12-06
+!assets/home_stage/Downloads/
