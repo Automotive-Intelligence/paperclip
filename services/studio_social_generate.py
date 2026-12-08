@@ -32,6 +32,15 @@ def _system_prompt(brand_cfg: Dict[str, Any], platforms: List[str]) -> str:
     if brand_cfg.get("business_key") == "aiphoneguy":
         compliance = ("AIPG: show the buyer's world (vans, ladders, job sites, a ringing "
                       "phone), never a desk; no OEM/brand badges on vehicles. ")
+    if brand_cfg.get("first_comment_cta"):
+        parent = brand_cfg.get("parent_brand") or "its parent brand"
+        compliance += (
+            f"{brand_cfg['display_name']} is a product of {parent}; it posts on the "
+            f"{parent} page. POST BODY RULES: short staccato lines, one idea per line, a "
+            "blank line between lines, no paragraph blocks. NO links, NO URLs, NO web "
+            "addresses anywhere in the body. Do NOT write a call to action in the body: "
+            "the CTA and website are posted separately as the FIRST COMMENT. You may end "
+            "with the single line 'Link in the first comment.' ")
     return (
         "You are THE STUDIO writing ONE brand's batch of social posts for next week. "
         f"Brand: {brand_cfg['display_name']}. Voice: {brand_cfg.get('voice','')}. "

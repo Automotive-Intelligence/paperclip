@@ -91,26 +91,32 @@ brands:
       - "see the build at https://buildagentempire.com/10-agents"
       - "read the field notes at https://buildagentempire.com/blog"
   agent_driveway:
-    # ADDED 2026-12-06 (TP engine consolidation), HELD. Not ready for scheduled slots:
-    #  1. Zernio has no Agent Driveway profile and no Agent Driveway accounts (checked
-    #     2026-12-06). Agent Driveway is an AvI product; its LinkedIn posts so far went
-    #     on the AvI page. Posting here means either new accounts (Michael's call) or
-    #     sharing the AvI profile's daily slots (Michael's call).
-    #  2. No fal business_key for Agent Driveway; image gen draws recognizable cars,
-    #     so this brand needs covered or unidentifiable vehicles only.
-    #  3. Standing LinkedIn rule for Agent Driveway: CTA goes in the FIRST COMMENT,
-    #     which this engine does not do yet.
+    # SCHEDULED 2026-12-06 (Michael, Decision 4): Agent Driveway rides the Automotive
+    # Intelligence Zernio profile and its LinkedIn, as a product of Automotive
+    # Intelligence. NO new Zernio accounts. Holds at least a month; revisit after the
+    # Freddy Media outcome (personal-brand play: his name tied to AvI, What The
+    # Prompt? and Agent Driveway).
+    # first_comment_cta: every LinkedIn post carries its CTA + website in the FIRST
+    #   COMMENT (Zernio platformSpecificData.firstComment), never a link in the body.
+    #   Michael's standing Agent Driveway post standard (2026-12-03): staccato lines.
+    # stack_on_shared_profile: AvI already fills its LinkedIn daily, and the queue
+    #   guard dedupes per account+platform+day, so this brand must be allowed to
+    #   stack beside AvI's post (its own 12:15 slot, AvI posts at 07:45).
     display_name: "Agent Driveway"
-    business_key: autointelligence   # placeholder until an Agent Driveway image key exists
-    zernio_profile: "Automotive Intelligence"   # placeholder, see note 1
-    enabled: false
+    business_key: autointelligence   # fal image key: AvI's (parent brand)
+    zernio_profile: "Automotive Intelligence"
+    enabled: true
+    first_comment_cta: true
+    stack_on_shared_profile: true
+    parent_brand: "Automotive Intelligence"
     posts_per_run: 3
     platforms: ["linkedin"]
     voice: "plain, controlled, dealer-facing; lead with control (only the store can say yes) and the count, never with free or reach; never claim first or only"
     themes_note: "customers' AI agents visiting dealerships, the store approves every request, counting agent visits. No recognizable OEM vehicles; show cars covered or unidentifiable."
     allowed_ctas:
-      - "run the free Agent Readiness Check at https://agentdriveway.com/agent-readiness-check"
-      - "see how it works at https://agentdriveway.com/how-it-works"
+      - "Run the free Agent Readiness Check: https://agentdriveway.com/agent-readiness-check"
+      - "See how it works: https://agentdriveway.com/how-it-works"
+      - "See the demo: https://agentdriveway.com/demo"
   # book'd is intentionally NOT enabled here:
   #  - book'd: always Ryan's sign-off; tools/social_load raises NoRailError for it,
   #    so it is structurally held even if produced. Stage-and-flag only.

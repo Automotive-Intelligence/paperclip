@@ -125,6 +125,24 @@ def unwired_cta_hits(posts: List[Dict[str, Any]]) -> List[str]:
     return hits
 
 
+_BODY_LINK_RE = re.compile(r"(https?://|www\.|\b[a-z0-9-]+\.(com|io|co|ai)\b)", re.I)
+
+
+def strip_body_links(posts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """First-comment brands: drop any body line carrying a link or web address.
+    Deterministic backstop under the prompt rule (checker != producer)."""
+    out = []
+    for post in posts:
+        plats = {}
+        for plat, text in (post.get("platforms") or {}).items():
+            if isinstance(text, str):
+                lines = [ln for ln in text.split("\n") if not _BODY_LINK_RE.search(ln)]
+                text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+            plats[plat] = text
+        out.append({**post, "platforms": plats})
+    return out
+
+
 def conversion_review(posts: List[Dict[str, Any]], brand_cfg: Dict[str, Any]) -> Dict[str, Any]:
     ctas = brand_cfg.get("allowed_ctas") or []
     cta_block = ("\n".join(f"  - {c}" for c in ctas)
@@ -142,7 +160,15 @@ def conversion_review(posts: List[Dict[str, Any]], brand_cfg: Dict[str, Any]) ->
         "go unanswered. Rewrite any such CTA to one of the wired paths above."
         % (brand_cfg.get("display_name", ""), cta_block)
     )
+    if brand_cfg.get("first_comment_cta"):
+        system += (
+            "\n\nFIRST-COMMENT BRAND: this brand's CTA and website are posted as the FIRST "
+            "COMMENT, not in the body. Do NOT add any link, URL, web address or CTA line to "
+            "the body. Keep short staccato lines, one idea per line. The body may end with "
+            "the single line 'Link in the first comment.'")
     out = _review_copy(posts, system, "conversion")
+    if brand_cfg.get("first_comment_cta"):
+        out["posts"] = strip_body_links(out["posts"])
     residual = unwired_cta_hits(out["posts"])
     if residual:
         logger.warning("[studio-social] UNWIRED CTA survived conversion gate: %s", residual)

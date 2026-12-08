@@ -191,6 +191,7 @@ BRAND_ALIASES = {
     "agent empire": "agent_empire",
     "book'd": "bookd",
     "paper & purpose": "paperandpurpose", "paper and purpose": "paperandpurpose",
+    "agent driveway": "agentdriveway",
 }
 _CFG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                          "config", "social_load.json")
@@ -475,6 +476,10 @@ def load_jobs(jobs: List["PostJob"], commit: bool = False, allow_stack: bool = F
                 psd["callToAction"]["url"] = add_utm(
                     psd["callToAction"]["url"], job.platform, brand,
                     job.content_id, job.entry_point, str(i))
+            if psd and isinstance(psd.get("firstComment"), str) and psd["firstComment"]:
+                psd = json.loads(json.dumps(psd))
+                psd["firstComment"] = tag_links(psd["firstComment"], job.platform, brand,
+                                                job.content_id, job.entry_point, str(i))
             extra = {"platform_specific_data": psd} if psd else {}
             res = r["zernio_publish"](content=content, platforms=[job.platform],
                                       account_ids=[job.account_id] if job.account_id else None,

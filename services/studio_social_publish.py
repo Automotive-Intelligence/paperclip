@@ -78,6 +78,19 @@ def week_day_offsets(count: int) -> List[int]:
     return sorted(pool[:max(1, count)])
 
 
+def first_comment_for(brand_cfg: Dict[str, Any], index: int) -> str:
+    """Deterministic first comment for first_comment_cta brands: one allowed CTA
+    (rotated by post index) + the parent-brand attribution line. Empty if none."""
+    ctas = [c for c in (brand_cfg.get("allowed_ctas") or []) if c]
+    if not ctas:
+        return ""
+    text = ctas[index % len(ctas)]
+    parent = brand_cfg.get("parent_brand")
+    if parent:
+        text += f"\n\n{brand_cfg['display_name']} is a product of {parent}."
+    return text
+
+
 def build_jobs(
     brand_cfg: Dict[str, Any],
     posts: List[Dict[str, Any]],
@@ -113,12 +126,19 @@ def build_jobs(
                 skips.append((post["key"], conf_plat,
                               f"X over {_X_LIMIT} (t.co-counted {tco_length(text)})"))
                 continue
-            jobs.append({
+            job = {
                 "brand": brand_cfg["display_name"], "platform": zplat, "content": text,
                 "scheduled_for": f"{day}T{hhmm}:00", "tz": "America/Chicago",
                 "content_id": content_id, "entry_point": "studio",
                 "account_id": aid, "media_urls": media,
-            })
+            }
+            if brand_cfg.get("first_comment_cta") and zplat == "linkedin":
+                comment = first_comment_for(brand_cfg, i)
+                if not comment:
+                    skips.append((post["key"], conf_plat, "first_comment_cta brand with no allowed_ctas"))
+                    continue
+                job["platform_specific_data"] = {"firstComment": comment}
+            jobs.append(job)
     return jobs, skips
 
 
