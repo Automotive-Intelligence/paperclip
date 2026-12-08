@@ -239,7 +239,10 @@ def schedule_brand(brand_cfg: dict, produced: Dict[str, Any], week_monday: str,
         return {"scheduled": [], "skips": skips, "held": True, "reason": "no schedulable jobs"}
     # The ONE loader in both modes: commit=False is its real read-only dry-run
     # (lists the live Zernio queue, checks conflicts, tags UTMs, publishes nothing).
-    summary = run_social_load(jobs, commit=commit)
+    # Stacking is opt-in per brand (Agent Driveway beside AvI on the shared page);
+    # every other brand's call is unchanged.
+    stack = {"allow_stack": True} if brand_cfg.get("stack_on_shared_profile") else {}
+    summary = run_social_load(jobs, commit=commit, **stack)
     return {"scheduled": summary.get("results", []), "skips": skips,
             "counts": summary.get("counts", {}), "held": False, "ok": summary.get("ok", True)}
 

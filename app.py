@@ -3308,6 +3308,39 @@ scheduler.add_job(_run_studio_social_weekly, CronTrigger(day_of_week="sun", hour
     replace_existing=True, misfire_grace_time=3600)
 
 
+# Decision 4 (Michael, 2026-12-06): Agent Driveway goes SCHEDULED through the AvI
+# profile. The 2026-12-06 16:50 run already staged the week of 2026-12-07 without it,
+# so ONE Agent-Driveway-only pass runs ~3 min after the deploy that ships this, PINNED
+# to the week of 2026-12-07 (3 posts land Tue 12-08, Thu 12-10, Sat 12-12 at 12:15 CT).
+# Pinning matters: unpinned on a Monday it would stage the week of 12-14, and the
+# Sunday run's idempotency check would then skip EVERY brand for that week.
+# Hard window closes 2026-12-08 11:00 CT, before the first slot: no later deploy
+# can re-fire it. From 2026-12-13 on, the normal Sunday run includes Agent Driveway.
+_AD_FIRST_RUN_UNTIL = CST.localize(datetime.datetime(2026, 12, 8, 11, 0))
+_AD_FIRST_RUN_AS_OF = CST.localize(datetime.datetime(2026, 12, 6, 17, 0))  # week_monday = 2026-12-07
+
+
+def _run_agent_driveway_first_week():
+    if datetime.datetime.now(CST) >= _AD_FIRST_RUN_UNTIL:
+        logging.info("[studio-social] agent_driveway first-week window closed; not running")
+        return
+    from services.studio_social_engine import run_week
+    try:
+        result = run_week(brands=["agent_driveway"], commit=True, force=True,
+                          now=_AD_FIRST_RUN_AS_OF)
+        logging.info("[studio-social] agent_driveway first week: %s", result)
+    except Exception as e:
+        logging.error("[studio-social] agent_driveway first week failed: %s", e)
+
+
+if datetime.datetime.now(CST) < _AD_FIRST_RUN_UNTIL:
+    scheduler.add_job(_run_agent_driveway_first_week, "date",
+        run_date=datetime.datetime.now(CST) + datetime.timedelta(minutes=3),
+        id="studio_social_agent_driveway_first_week",
+        name="Studio Social — Agent Driveway first week (one-shot)",
+        replace_existing=True, misfire_grace_time=600)
+
+
 def _run_studio_script_weekly():
     """Studio SCRIPT engine (SPEC A, file 145): every Sunday, EMAIL Michael the
     coming Tuesday's shoot scripts. Email-first is the load-bearing choice: two

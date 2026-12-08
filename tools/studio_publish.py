@@ -110,6 +110,9 @@ STAGGER = {
     "the ai phone guy":        {"twitter": "07:15", "linkedin": "07:45", "facebook": "06:30", "instagram": "12:00"},
     "agent empire":            {"twitter": "06:45", "linkedin": "07:45", "facebook": "09:00", "instagram": "12:00"},
     "book'd":                  {"linkedin": "08:00", "facebook": "12:00"},
+    # Agent Driveway rides the AvI LinkedIn (Decision 4, 2026-12-06); its own slot so it
+    # never lands on top of AvI's 07:45 post.
+    "agent driveway":          {"linkedin": "12:15"},
 }
 
 
