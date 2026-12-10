@@ -13,8 +13,17 @@ CFG = yaml.safe_load((Path(__file__).resolve().parents[1] / "config" /
 AD = CFG["agent_driveway"]
 
 
+def test_engine_never_posts_agent_driveway():
+    """HELD 2026-12-10 (Michael): the engine paired Agent Driveway copy with a
+    generic render from AvI's image references and posted it unapproved. Agent
+    Driveway posts go through the Marketing chat with Iris sketch images and
+    Michael's per-post yes. The weekly run must never select this brand."""
+    assert AD["enabled"] is False
+    enabled = [k for k, v in CFG.items() if v.get("enabled")]
+    assert "agent_driveway" not in enabled
+
+
 def test_config_is_scheduled_through_avi():
-    assert AD["enabled"] is True
     assert AD.get("social_mode", "zernio") == "zernio"
     assert AD["zernio_profile"] == CFG["automotive_intelligence"]["zernio_profile"]
     assert AD["first_comment_cta"] and AD["stack_on_shared_profile"]
