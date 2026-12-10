@@ -3129,6 +3129,25 @@ scheduler.add_job(_ceo_brief_daily, CronTrigger(hour=_CEO_BRIEF_HOUR, minute=0, 
     replace_existing=True, misfire_grace_time=3600)
 
 
+# Agent Driveway call cadence (approved by Michael 2026-12-10). Every 10 min:
+# call tasks Michael marked Done in the AvI Twenty get their next attempt
+# (Day 0/2/4/7/10/15), the company roll-up, the Person and the pilot stage.
+# Queues and logs only: never sends. Key: TWENTY_MIKEY_CONNECTOR_API_KEY.
+# AGENT_DRIVEWAY_CADENCE=off disables. See services/agent_driveway_cadence.
+def _run_agent_driveway_cadence():
+    try:
+        from services.agent_driveway_cadence import run as _cadence_run
+        summary = _cadence_run()
+        if summary.get("processed") or summary.get("status") != "ok":
+            logging.info(f"[Paperclip] Agent Driveway cadence: {summary}")
+    except Exception as e:
+        logging.error(f"[Paperclip] Agent Driveway cadence failed: {e}")
+
+scheduler.add_job(_run_agent_driveway_cadence, IntervalTrigger(minutes=10, timezone=CST),
+    id="agent_driveway_cadence_10m", name="Agent Driveway Call Cadence — Every 10min",
+    replace_existing=True, misfire_grace_time=600, max_instances=1, coalesce=True)
+
+
 # ACCOUNTING: Finance Sentinel Phase 1 (OpenRouter only). Approved by Michael
 # 2026-12-06 (Decision 3). Read-only, no LLM calls; one line per anomaly into
 # the CEO Brief "Needs you" list. 6:45 CT so it lands before the 7:00 Brief.
