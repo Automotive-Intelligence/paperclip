@@ -102,10 +102,21 @@ brands:
     # stack_on_shared_profile: AvI already fills its LinkedIn daily, and the queue
     #   guard dedupes per account+platform+day, so this brand must be allowed to
     #   stack beside AvI's post (its own 12:15 slot, AvI posts at 07:45).
+    #
+    # HELD 2026-12-10 (Michael, via the Agent Driveway Marketing chat): BRAND MIX-UP.
+    # The engine wrote Agent Driveway copy and paired it with a generic fal render
+    # made from AvI's image references (business_key autointelligence), then
+    # scheduled it with no per-post approval. Post 6b17951001ea248236d6eaaf went out
+    # Dec 10 12:15 CT on the AvI page that way. Agent Driveway images are the
+    # hand-drawn sketch series only, made through Iris against the brand template
+    # (Dec 8 image rule), and nothing posts until Michael approves the actual post.
+    # The engine can do neither, so this brand stays OFF. Agent Driveway posts go
+    # through the Agent Driveway Marketing chat, one approved post at a time.
+    # Do not set enabled back to true without Michael's written yes in that chat.
     display_name: "Agent Driveway"
-    business_key: autointelligence   # fal image key: AvI's (parent brand)
+    business_key: autointelligence   # fal image key: AvI's (parent brand). This is the wrong look for Agent Driveway.
     zernio_profile: "Automotive Intelligence"
-    enabled: true
+    enabled: false
     first_comment_cta: true
     stack_on_shared_profile: true
     parent_brand: "Automotive Intelligence"
