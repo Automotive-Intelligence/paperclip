@@ -122,6 +122,7 @@ heartbeats:
                                   # daily email gone, a dead Brief must not be silent
   agent_driveway_cadence_max_age_hours: 2   # every 10 min; 2h = ~12 missed sweeps,
                                             # so a dead cadence cannot strand the call queue
+  linkedin_comments_to_twenty_max_age_hours: 3   # every 30 min; 3h = 6 missed sweeps
   wd_dmarc_max_age_hours: 200   # weekly Sun 08:00 CT; 200h clears the 168h cadence,
                                 # fires ~32h after a genuinely missed audit
   inbox_janitor_max_age_hours: 0   # janitor DISABLED 2026-08-16 with the postal
