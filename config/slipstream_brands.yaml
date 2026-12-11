@@ -160,9 +160,17 @@ zernio_accounts:
     facebook: "6a67e85911e357f89d7e4155"
     instagram: "6a67e8e011e357f89d7e4722"
 
+# LISTEN PLAYER (Slipstream standard, Michael 2026-12-11): every brand's blog
+# carries the "Listen to this article" player. Each repo brand names its player
+# component in `listen_player:`; run_brand checks the file exists on the base
+# branch before writing anything and HOLDS the brand if it does not (no LLM or
+# image spend). A repo brand with no `listen_player:` is held too, and a test
+# fails if any enabled repo brand lacks it. Reference implementation:
+# salesdroid/automotive-intelligence src/components/blog/ListenToArticle.tsx.
 brands:
   autointelligence:
     repo: salesdroid/automotive-intelligence
+    listen_player: src/components/blog/ListenToArticle.tsx   # Slipstream standard 2026-12-11; added in automotive-intelligence PR #84
     # SLOWED 2026-10-26 (Michael): every brand weekly. Set to mwf for 3x/week.
     cadence: weekly
     vercel_project_id: prj_GwgqlMDuErlGKm2rsLGPGOn2ve51
@@ -220,6 +228,7 @@ brands:
     # weekly = Mondays only. Set back to mwf to restore 3x/week.
     cadence: weekly
     repo: salesdroid/worship-digital        # NOTE: worship-digital, NOT worship-digital-site
+    listen_player: src/components/blog/ListenToArticle.tsx   # Slipstream standard 2026-12-11; added in worship-digital PR #48
     vercel_project_id: prj_6IuzlVBshSxrAeIny3Q6CiJJxSm5   # unused while auto_merge:false, wired for when it flips
     domain: worshipdigital.co
     enabled: false   # HOLD 2026-11-13 (Michael): nothing is written or published until the fact-check + editor gate is built. Flip back to true with that gate.
