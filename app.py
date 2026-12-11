@@ -3148,6 +3148,25 @@ scheduler.add_job(_run_agent_driveway_cadence, IntervalTrigger(minutes=10, timez
     replace_existing=True, misfire_grace_time=600, max_instances=1, coalesce=True)
 
 
+# LinkedIn comments into the AvI Twenty (approved by Michael 2026-12-11). Every
+# 30 min: new comments on the Automotive Intelligence LinkedIn page (read from
+# Zernio) become a Person, a Note and a "Reply to ..." task for Michael.
+# Record only: never replies or posts. LINKEDIN_COMMENTS_TO_TWENTY=off disables.
+# See services/linkedin_comments_to_twenty.
+def _run_linkedin_comments_to_twenty():
+    try:
+        from services.linkedin_comments_to_twenty import run as _li_run
+        summary = _li_run()
+        if summary.get("recorded") or summary.get("status") != "ok":
+            logging.info(f"[Paperclip] LinkedIn comments to Twenty: {summary}")
+    except Exception as e:
+        logging.error(f"[Paperclip] LinkedIn comments to Twenty failed: {e}")
+
+scheduler.add_job(_run_linkedin_comments_to_twenty, IntervalTrigger(minutes=30, timezone=CST),
+    id="linkedin_comments_to_twenty_30m", name="LinkedIn Comments to Twenty — Every 30min",
+    replace_existing=True, misfire_grace_time=900, max_instances=1, coalesce=True)
+
+
 # ACCOUNTING: Finance Sentinel Phase 1 (OpenRouter only). Approved by Michael
 # 2026-12-06 (Decision 3). Read-only, no LLM calls; one line per anomaly into
 # the CEO Brief "Needs you" list. 6:45 CT so it lands before the 7:00 Brief.
