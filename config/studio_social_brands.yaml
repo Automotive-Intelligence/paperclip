@@ -123,7 +123,7 @@ brands:
     posts_per_run: 3
     platforms: ["linkedin"]
     voice: "plain, controlled, dealer-facing; lead with control (only the store can say yes) and the count, never with free or reach; never claim first or only"
-    themes_note: "customers' AI agents visiting dealerships, the store approves every request, counting agent visits. No recognizable OEM vehicles; show cars covered or unidentifiable."
+    themes_note: "customers' AI agents visiting dealerships, the store approves every request, counting agent visits. NO vehicles anywhere in frame (no cars, trucks, lots, showroom floors). Prefer a store entrance or doorway, light and architecture, abstract shapes or icons, operator scenes with no faces. NO readable text, letters or numbers anywhere, including on screens, signs or dashboards."
     allowed_ctas:
       - "Run the free Agent Readiness Check: https://agentdriveway.com/agent-readiness-check"
       - "See how it works: https://agentdriveway.com/how-it-works"
