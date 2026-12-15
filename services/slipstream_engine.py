@@ -30,7 +30,8 @@ from services.slipstream_assemble import assemble_mdx, assemble_ts_posts, assemb
 from services.slipstream_factcheck import (pr_table, resolve_factcheck_cfg,
                                            run_gate as run_factcheck, summarize as _fc_summary)
 from services.slipstream_generate import generate_post, revise_post
-from services.slipstream_github import merge_when_green, publish_post
+from services.slipstream_github import (_API as _GH_API, _default_http as _gh_http,
+                                        _existing_file_sha, merge_when_green, publish_post)
 from services.slipstream_images import generate_images
 from services.slipstream_shopify import assemble_shopify_article, create_article_draft
 
@@ -428,6 +429,29 @@ def _publish_shopify_draft(cfg: Dict[str, Any], draft: Dict[str, Any], slug: str
             **res}
 
 
+def _listen_player_violation(cfg: Dict[str, Any], token: str, http=None) -> Optional[str]:
+    """Slipstream standard (Michael, 2026-12-11): every brand's blog carries the
+    "Listen to this article" player. Each repo brand names its player component in
+    config (`listen_player:`), and the engine confirms that file exists on the base
+    branch BEFORE it writes a word, so a brand without the player is HELD with no
+    LLM or image spend. Returns the violation text, or None when the brand passes.
+
+    Storefront brands (shopify_article) have no repo template the engine controls,
+    so they are not checked here."""
+    if cfg.get("format") == "shopify_article" or not cfg.get("repo"):
+        return None
+    path = cfg.get("listen_player")
+    if not path:
+        return (f"Slipstream standard: no listen_player configured for "
+                f"{cfg.get('brand_key', '?')} (add the player to the site, then set "
+                f"listen_player: in config/slipstream_brands.yaml)")
+    base = cfg.get("base", "main")
+    sha = _existing_file_sha(http or _gh_http, f"{_GH_API}/{cfg['repo']}", path, base, token)
+    if sha is None:
+        return f"Slipstream standard: listen player {path} not found on {cfg['repo']}@{base}"
+    return None
+
+
 def run_brand(
     brand_key: str,
     *,
@@ -451,6 +475,11 @@ def run_brand(
     try:
         cfg = _brand_cfg(brand_key)
         fmt = cfg.get("format", "mdx")
+        listen_violation = _listen_player_violation(cfg, token)
+        if listen_violation:
+            logger.warning("[slipstream] %s HELD: %s", brand_key, listen_violation)
+            return {"ok": False, "held": True, "reason": "listen_player_missing",
+                    "violations": [listen_violation]}
         topic = topic or _next_topic(cfg, token)
         post = generate_post(cfg, topic)
         factcheck: Optional[Dict[str, Any]] = None
