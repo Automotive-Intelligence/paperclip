@@ -133,12 +133,21 @@ ZERNIO_ACCOUNT_BRANDS = json.loads(os.getenv("CONCIERGE_ZERNIO_ACCOUNT_BRANDS") 
 }))
 
 def _zernio_send(conversation_id: str, text: str, account_id: str) -> int:
+    """APPROVAL GATE (step 1, R11): a DM reply is public words under a brand, so
+    it waits for Michael like a post. The lock (tools/zernio_lock.py) refuses this
+    call whatever CONCIERGE_LIVE says, and nothing is sent. The draft stays in the
+    receipt log. How Michael approves a DM draft is a step 2 design question."""
     from tools.zernio import _zernio_request
+    from tools.zernio_lock import ZernioLockRefused
     try:
         r = _zernio_request("POST", f"/inbox/conversations/{conversation_id}/messages",
                             {"message": text, "accountId": account_id})
         logging.info("[concierge] zernio send OK conv=%s", conversation_id)
         return 200 if r else 500
+    except ZernioLockRefused as e:
+        logging.warning("[concierge] reply HELD by the approval gate, nothing sent "
+                        "conv=%s: %s", conversation_id, e.reason)
+        return 403
     except Exception:
         logging.exception("[concierge] ZERNIO SEND FAILED conv=%s acct=%s", conversation_id, account_id)
         return 500
@@ -203,5 +212,5 @@ def handle_zernio(payload: dict) -> dict:
                "in": text[:120], "reply": (reply or "")[:200]}
     logging.info("[concierge] %s", json.dumps(receipt))
     if LIVE and reply and not hot and conv_id and (brand not in BRAND_HOLD):
-        _zernio_send(conv_id, reply, acct)
+        receipt["send_status"] = _zernio_send(conv_id, reply, acct)
     return receipt
