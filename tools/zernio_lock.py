@@ -10,7 +10,8 @@ does). Both clients use this module: tools/zernio.py and
 services/distribution/zernio_client.py.
 
 The lock is a CLOSED ALLOW-LIST:
-  * GET is allowed (reads only, no body).
+  * GET is allowed (reads only, no body, flat params, no "approv" in the path).
+  * No write carries query params.
   * A write is allowed only if it is on WRITE_ALLOW_LIST below, with exactly the
     body fields named there. An unknown method, path or field is refused.
   * Everything else is refused, including DM and comment sends (R11), updates,
@@ -153,11 +154,11 @@ def _check_path(op: str, method: str, path: Any) -> str:
     bad = ("://", "\\", "@", "#", "..")
     if any(b in decoded for b in bad) or any(ch.isspace() or ord(ch) < 32 for ch in decoded):
         raise ZernioLockRefused(op, "path is not a plain API path")
-    if method != "GET":
-        if "%" in path or "?" in path:
-            raise ZernioLockRefused(op, "a write path may not carry encoding or a query")
-        if _APPROVE_RE.search(decoded):
-            raise ZernioLockRefused(op, "approve is refused in every form (R4)")
+    if _APPROVE_RE.search(decoded):
+        # Any method, any case, any encoding (R4, K3, Security P4).
+        raise ZernioLockRefused(op, "approve is refused in every form (R4)")
+    if method != "GET" and ("%" in path or "?" in path):
+        raise ZernioLockRefused(op, "a write path may not carry encoding or a query")
     return decoded
 
 
@@ -239,8 +240,11 @@ def _build_create_body(body: Any) -> Dict[str, Any]:
             if "topicType" in psd and not isinstance(psd["topicType"], str):
                 raise ZernioLockRefused(op, "topicType must be text")
             if "callToAction" in psd:
-                _only_fields(op, psd["callToAction"], _CREATE_CTA,
-                             f"platforms[{i}].platformSpecificData.callToAction")
+                cta = _only_fields(op, psd["callToAction"], _CREATE_CTA,
+                                   f"platforms[{i}].platformSpecificData.callToAction")
+                for leaf in ("type", "url"):
+                    if leaf in cta and not isinstance(cta[leaf], str):
+                        raise ZernioLockRefused(op, f"callToAction.{leaf} must be text")
     media = body.get("mediaItems", [])
     if not isinstance(media, list):
         raise ZernioLockRefused(op, "mediaItems must be a list")
@@ -295,7 +299,22 @@ def _build_presign_body(op: str, body: Any) -> Dict[str, Any]:
     return copy.deepcopy(body)
 
 
-def check(method: Any, path: Any, body: Any = None) -> Optional[Dict[str, Any]]:
+def _check_params(op: str, method: str, params: Any) -> None:
+    """Query params never ride on a write (Security P1): a write is decided on its
+    method, path and body alone. A GET's params are flat text or numbers."""
+    if params in (None, {}):
+        return
+    if method != "GET":
+        raise ZernioLockRefused(op, "a write may not carry query params")
+    if not isinstance(params, dict):
+        raise ZernioLockRefused(op, "params must be an object")
+    for k, v in params.items():
+        if not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, (str, int, float)):
+            raise ZernioLockRefused(op, f"param {k!r} must be flat text or a number")
+
+
+def check(method: Any, path: Any, body: Any = None,
+          params: Any = None) -> Optional[Dict[str, Any]]:
     """Decide a call without sending it. Returns the body to send, or raises
     ZernioLockRefused. Public so tests and reviewers can probe the rules."""
     m = method.upper() if isinstance(method, str) else ""
@@ -303,6 +322,7 @@ def check(method: Any, path: Any, body: Any = None) -> Optional[Dict[str, Any]]:
     if m not in _METHODS:
         raise ZernioLockRefused(op, f"method {method!r} is not allowed")
     decoded = _check_path(op, m, path)
+    _check_params(op, m, params)
     if m == "GET":
         if body not in (None, {}):
             raise ZernioLockRefused(op, "a GET carries no body")
@@ -335,7 +355,7 @@ def call(method: str, path: str, body: Optional[Dict[str, Any]] = None, *,
     """The only door to the Zernio API. Checks first, then sends."""
     op = f"{method} {path}"
     try:
-        send_body = check(method, path, body)
+        send_body = check(method, path, body, params)
     except ZernioLockRefused as e:
         logger.warning("[zernio-lock] REFUSED %s: %s", op, e.reason)
         raise

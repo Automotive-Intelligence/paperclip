@@ -185,7 +185,7 @@ def test_both_clients_build_posts_through_the_one_function(sent, monkeypatch):
 def test_lock_functions_take_no_outcome_changing_argument():
     allowed = {
         "call": ["method", "path", "body", "params", "timeout"],
-        "check": ["method", "path", "body"],
+        "check": ["method", "path", "body", "params"],
         "create_post": ["body"],
         "reject_post": ["post_id", "comment"],
         "update_post": ["post_id", "body"],
@@ -428,6 +428,73 @@ def test_media_upload_is_presign_then_put_to_that_url_only(sent):
         ("POST", L.API_BASE + "/media/presign"),
         ("PUT", "https://upload.example.test/put/x")]
     assert sent[0][2]["json"] == {"filename": "a.png", "contentType": "image/png"}
+
+
+# --------------------------------------------------------------------------- Security P1, P3, P4
+@pytest.mark.parametrize("params", [{"publishNow": "true"}, {"status": "draft"}, {"x": "1"}])
+def test_query_params_never_ride_on_a_write(sent, with_record, params):
+    """P1: a write is decided on method, path and body alone, so no write may
+    carry query params, not even on an allow-listed route with a good body."""
+    with pytest.raises(L.ZernioLockRefused):
+        L.call("POST", "/posts", _body(), params=params)
+    with pytest.raises(L.ZernioLockRefused):
+        L.call("POST", "/posts/abc123/review", {"decision": "reject"}, params=params)
+    with pytest.raises(L.ZernioLockRefused):
+        L.call("POST", "/media/presign", {"filename": "a.png", "contentType": "image/png"},
+               params=params)
+    for method in ("PUT", "PATCH", "DELETE"):
+        with pytest.raises(L.ZernioLockRefused):
+            L.call(method, "/posts/abc123", None, params=params)
+    with pytest.raises(L.ZernioLockRefused):
+        L.check("POST", "/posts", _body(), params)
+    assert sent == []
+
+
+def test_get_params_are_flat_text_or_numbers(sent):
+    L.call("GET", "/posts", params={"limit": 5, "status": "scheduled"})
+    assert sent[0][2]["params"] == {"limit": 5, "status": "scheduled"}
+    for bad in ({"a": {"b": 1}}, {"a": [1]}, {"a": True}, {1: "x"}, ["limit", 5], "limit=5"):
+        with pytest.raises(L.ZernioLockRefused):
+            L.call("GET", "/posts", params=bad)
+    assert len(sent) == 1
+
+
+def test_call_to_action_with_text_leaves_goes(sent, with_record):
+    body = _body()
+    body["platforms"][0]["platformSpecificData"] = {
+        "callToAction": {"type": "LEARN_MORE", "url": "https://example.test/x"}}
+    L.create_post(body)
+    assert len(sent) == 1 and sent[0][2]["json"]["requiresApproval"] is True
+
+
+@pytest.mark.parametrize("leaf", ["type", "url"])
+@pytest.mark.parametrize("value", [{"x": "y"}, ["LEARN_MORE"], 7, None, True])
+def test_call_to_action_leaves_must_be_text(sent, with_record, leaf, value):
+    """P3: every allowed leaf is text. A nested object under callToAction.type or
+    .url is refused, not passed along."""
+    cta = {"type": "LEARN_MORE", "url": "https://example.test/x"}
+    cta[leaf] = value
+    body = _body()
+    body["platforms"][0]["platformSpecificData"] = {"callToAction": cta}
+    with pytest.raises(L.ZernioLockRefused):
+        L.create_post(body)
+    assert sent == []
+
+
+@pytest.mark.parametrize("path", [
+    "/posts/abc/approve", "/posts/abc/APPROVE", "/posts/abc/Approval",
+    "/posts/abc/%61pprove", "/posts/abc/%2561pprove", "/posts/abc/%41PPROVE",
+    "/approvals", "/posts/pending-approval", "/posts?status=approved",
+    "/posts?status=%61pproved", "/v1/posts/abc/approve",
+])
+def test_approve_is_refused_on_get_too(sent, path):
+    """P4: "approv" in a GET path is refused in any case or encoding, the same as
+    on a write. A step 2 reader filters for pending posts some other way."""
+    with pytest.raises(L.ZernioLockRefused):
+        L.call("GET", path)
+    with pytest.raises(L.ZernioLockRefused):
+        L.check("GET", path)
+    assert sent == []
 
 
 def test_refusals_never_need_or_use_the_key(monkeypatch):
