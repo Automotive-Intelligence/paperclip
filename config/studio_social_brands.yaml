@@ -50,10 +50,14 @@ brands:
       - "book a free AI diagnostic call at https://automotiveintelligence.io/diagnostic-call"
       - "run the free AI Reality Check at https://automotiveintelligence.io/ai-reality-check"
   ai_phone_guy:
+    # OFF 2026-12-15 (TP ruling 11, Studio Social approval gate): AI Phone Guy was
+    # CUT on Dec 10 (Dan Martell foundation: one offer, Agent Driveway). Its social
+    # posting stops here, in the same merge as the gate. Turning it back on is
+    # Michael's yes.
     display_name: "The AI Phone Guy"
     business_key: aiphoneguy
     zernio_profile: "AI Phone Guy"
-    enabled: true
+    enabled: false
     posts_per_run: 7   # daily Mon-Sun
     platforms: ["facebook", "instagram"]   # only FB+IG connected (live check confirms)
     voice: "plainspoken, trade-savvy, anti-hype, for home-service owners (HVAC, plumbing, electrical)"
