@@ -34,9 +34,16 @@ def test_text_only_post_is_labelled_not_left_blank():
     assert "Image: none (text only)" in md
 
 
+def _released():
+    # Test-only stand-in for a pack whose every item has a complete gate record
+    # and Michael's approval (step 2). In step 1 nothing is ever released; see
+    # tests/test_social_gate_export.py.
+    return mock.patch.object(so._gate, "export_release_problems", return_value=[])
+
+
 def test_export_writes_images_and_posts_and_calls_no_zernio():
     puts = []
-    with mock.patch.object(so, "_put", side_effect=lambda p, r, m, t: puts.append(p)):
+    with _released(), mock.patch.object(so, "_put", side_effect=lambda p, r, m, t: puts.append(p)):
         r = so.export("agentempire", "Agent Empire", "week-of-2026-09-07",
                       _items(), "tok", images={"p1.png": b"\x89PNG"})
     assert r["ok"] and r["posts"] == 2
@@ -47,7 +54,7 @@ def test_export_writes_images_and_posts_and_calls_no_zernio():
 
 def test_a_failed_commit_raises_rather_than_reporting_a_written_pack():
     bad = mock.Mock(ok=False, status_code=422, text="nope")
-    with mock.patch.object(so.requests, "get", return_value=mock.Mock(ok=False)), \
+    with _released(), mock.patch.object(so.requests, "get", return_value=mock.Mock(ok=False)), \
          mock.patch.object(so.requests, "put", return_value=bad):
         with pytest.raises(RuntimeError, match="outbox commit"):
             so.export("wd", "WD", "l", _items(), "tok")
@@ -86,7 +93,8 @@ def test_weekly_engine_export_makes_no_zernio_call_at_all():
          mock.patch.object(e, "run_social_load") as load, \
          mock.patch("services.social_outbox.export",
                     return_value={"folder": "social_outbox/agentempire/week-of-2026-09-07",
-                                  "files": [], "posts": 2, "ok": True}) as exp, \
+                                  "files": [], "posts": 2, "ok": True,
+                                  "released": True}) as exp, \
          mock.patch.dict("os.environ", {"SLIPSTREAM_GH_TOKEN": "tok"}):
         r = e.schedule_brand(cfg, produced, "2026-09-07", [], [], "cid", commit=True)
     assert r["exported"] and not r["held"]
@@ -116,7 +124,8 @@ def test_blog_engine_export_skips_the_loader():
     post = {"social": {"facebook": "fb copy", "instagram": "ig copy"}}
     with mock.patch("services.social_load_service.run_social_load") as load, \
          mock.patch("services.social_outbox.export",
-                    return_value={"folder": "f", "files": [], "posts": 2, "ok": True}) as exp, \
+                    return_value={"folder": "f", "files": [], "posts": 2, "ok": True,
+                                  "released": True}) as exp, \
          mock.patch.dict("os.environ", {"SLIPSTREAM_GH_TOKEN": "tok"}):
         r = s._distribute_social(cfg, post, "my-slug", "https://bookd.cx/blog/my-slug")
     assert r["ok"] and r["exported"]

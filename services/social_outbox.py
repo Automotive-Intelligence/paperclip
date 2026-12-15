@@ -12,6 +12,14 @@ its images would keep billing while looking like a saving.
 Delivery is the repo (avo-telemetry/social_outbox/), which the laptop mirrors
 into ~/Documents/Social Outbox via tools/social_outbox_pull.sh. The repo is the
 durable copy; the folder is the one Michael actually opens.
+
+APPROVAL GATE (step 1, R6): a pack is a post someone can paste, so it goes
+through the same gate. export() writes NOTHING unless every item has a complete
+Iris record and Michael's approval of that same fingerprint
+(services/social_gate_record.export_release_problems). A pack marked "not
+released" would still be readable and postable by hand, so a held pack is not
+written at all. There is no argument, setting or env var that releases early. In
+step 1 no record store exists, so export packs release nothing.
 """
 from __future__ import annotations
 
@@ -20,6 +28,8 @@ import logging
 from typing import Any, Dict, List, Optional
 
 import requests
+
+from services import social_gate_record as _gate
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +80,17 @@ def render_pack(brand_display: str, label: str, items: List[Dict[str, Any]]) -> 
 def export(brand_key: str, brand_display: str, label: str,
            items: List[Dict[str, Any]], token: str,
            images: Optional[Dict[str, bytes]] = None) -> Dict[str, Any]:
-    """Commit the pack (+ any real image bytes) under social_outbox/<brand>/<label>/."""
+    """Commit the pack (+ any real image bytes) under social_outbox/<brand>/<label>/,
+    but only if the release check passes for every item (R6). Otherwise nothing
+    is written and the result says held."""
     folder = f"{OUTBOX_ROOT}/{brand_key}/{label}"
+    problems = _gate.export_release_problems(items)
+    if problems:
+        logger.warning("[outbox] %s %s: NOT RELEASED, nothing written (%d item(s)): %s",
+                       brand_key, label, len(items), "; ".join(problems[:5]))
+        return {"ok": False, "released": False, "held": True, "folder": folder,
+                "files": [], "posts": 0, "problems": problems,
+                "reason": "approval gate: pack not released (" + problems[0] + ")"}
     msg = f"social outbox: {brand_display} {label} (manual posting)"
     written = []
     for name, raw in (images or {}).items():
@@ -82,4 +101,5 @@ def export(brand_key: str, brand_display: str, label: str,
     written.append("POSTS.md")
     logger.info("[outbox] %s %s: wrote %d file(s), %d post(s), ZERO zernio calls",
                 brand_key, label, len(written), len(items))
-    return {"ok": True, "folder": folder, "files": written, "posts": len(items)}
+    return {"ok": True, "released": True, "folder": folder, "files": written,
+            "posts": len(items)}

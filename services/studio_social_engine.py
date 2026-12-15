@@ -219,6 +219,10 @@ def schedule_brand(brand_cfg: dict, produced: Dict[str, Any], week_monday: str,
         images = {f"{k}.png": png for k, png in (produced.get("media_bytes") or {}).items()}
         r = export(brand_cfg["business_key"], brand_cfg["display_name"],
                    f"week-of-{week_monday}", items, tok, images=images)
+        if r.get("released") is not True:
+            # Approval gate (R6): the pack was not released, so nothing was written.
+            return {"scheduled": [], "skips": skips, "held": True, "ok": False,
+                    "reason": r.get("reason") or "export: pack not released"}
         return {"scheduled": [], "skips": skips, "held": False, "ok": True,
                 "exported": True, "outbox": r["folder"], "counts": {"exported": len(items)}}
     accounts = resolve_accounts(profiles, accts, brand_cfg["zernio_profile"])
