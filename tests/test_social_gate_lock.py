@@ -86,9 +86,12 @@ def with_record(monkeypatch):
 
 
 # --------------------------------------------------------------------------- test 2 (G2, SP1)
-_HOST_PATTERNS = [re.compile(re.escape("zernio" + ".com/api"), re.I),
-                  re.compile(re.escape("api." + "zernio.com"), re.I),
-                  re.compile(re.escape("getlate" + ".dev"), re.I)]
+# Every host word below is written backwards so this file never holds the thing
+# it hunts for, not even after its own string pieces are joined.
+_ZHOST = "moc.oinrez"[::-1]              # Zernio's API host; API_BASE sits on it
+_NON_API_HOSTS = ("docs", "media")       # named non-API hosts: docs. and media.
+_OLD_HOST = "ved.etalteg"[::-1]          # Late, Zernio's former name
+_DOTCOM = chr(46) + "com"                # dot-com, kept out of this file's own text
 # A string literal that STARTS like a Zernio posts path ("/posts", "/v1/posts",
 # "/posts/{id}/review", "/profiles/{id}/posts"). Other APIs' paths such as GHL's
 # "/blogs/posts" do not start that way. tests/ is exempt from this one check only:
@@ -98,10 +101,26 @@ _PATH_PATTERNS = [re.compile("[\"']" + "(/v1)?" + "/po" + "sts" + "([\"'/?{]|$)"
                   re.compile("[\"']" + "(/v1)?" + "/profiles/[^\"']*" + "/po" + "sts" + "[\"'/?]")]
 _SDK_PATTERNS = [re.compile(r"^\s*(from|import)\s+(zer" + r"nio|la" + r"te)(\s|\.|$|,)", re.M),
                  re.compile(r"(import_module|__import__)\(\s*['\"](zer" + r"nio|la" + r"te)\b")]
+# Code is anything that can run or be served: scripts, config, and the web files
+# under static/ and the UI folders. Markdown (.md) is not scanned: it is prose for
+# people and agents, is never imported, executed or served by this app, and the
+# shared key path those readers hold is closed by step 3, not by this lock.
 _CODE_EXT = {".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".sh", ".yaml",
-             ".yml", ".json", ".toml", ".cfg", ".ini"}
-_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "static", ".pytest_cache"}
+             ".yml", ".json", ".toml", ".cfg", ".ini", ".html", ".htm", ".css"}
+# Only tool and cache folders are skipped. static/ IS scanned (Security P2).
+_SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache"}
 LOCK_FILE = os.path.join("tools", "zernio_lock.py")
+
+# Pieces of a string joined with +, a comma (as in "".join([...])), a backslash
+# line break, or nothing (Python's implicit join) become one piece, so a host
+# split as "zer" + "nio" plus its dot-com reads as the whole host.
+_JOIN = re.compile(r"[\"'`]\s*(?:\\\s*)?[+,]?\s*(?:\\\s*)?[\"'`]")
+# A host finished by code: a piece that starts with dot-com, or a placeholder in
+# an f-string or template followed by dot-com. Neither appears anywhere in this repo today; one would mean a host
+# is being put together out of sight of the checks below.
+_HOST_TAIL = re.compile(r"[\"'`]\.com\b|\}\.com\b", re.I)
+_ENV_NAME = re.compile(r"[A-Z0-9_]*" + "OINREZ"[::-1] + r"[A-Z0-9_]*")
+_ENV_LOOKUP = re.compile(r"(?:getenv|environ)[^\n]{0,20}?[\"'`]([A-Za-z0-9_]+)[\"'`]")
 
 
 def _code_files():
@@ -113,6 +132,34 @@ def _code_files():
                 yield rel
 
 
+def _joined(src):
+    return _JOIN.sub("", src)
+
+
+def _zernio_host_hits(src):
+    """Every Zernio host in src after joining pieces, except docs. and media.
+    (named non-API hosts) standing on their own."""
+    text = _joined(src).lower()
+    hits = []
+    for m in re.finditer(re.escape(_ZHOST), text):
+        before = text[:m.start()]
+        label = re.search(r"([a-z0-9-]+)\.$", before)
+        ok = (label is not None and label.group(1) in _NON_API_HOSTS
+              and not re.search(r"[a-z0-9.-]$", before[:label.start()]))
+        if not ok:
+            hits.append(text[max(0, m.start() - 20):m.end() + 10])
+    if _OLD_HOST in text:
+        hits.append(_OLD_HOST)
+    return hits
+
+
+def _zernio_env_url_names(src):
+    text = _joined(src)
+    names = set(_ENV_NAME.findall(text))
+    names |= {n for n in _ENV_LOOKUP.findall(text) if "OINREZ"[::-1] in n.upper()}
+    return sorted(n for n in names if "URL" in n.upper() or "BASE" in n.upper())
+
+
 def test_only_the_lock_holds_the_zernio_host_paths_or_sdk():
     offenders = []
     for rel in _code_files():
@@ -122,23 +169,64 @@ def test_only_the_lock_holds_the_zernio_host_paths_or_sdk():
             src = open(os.path.join(REPO, rel), encoding="utf-8", errors="ignore").read()
         except OSError:
             continue
-        for pat in _HOST_PATTERNS + _SDK_PATTERNS:
+        for hit in _zernio_host_hits(src):
+            offenders.append((rel, "host", hit))
+        for name in _zernio_env_url_names(src):
+            offenders.append((rel, "env var naming a Zernio URL or base", name))
+        if _HOST_TAIL.search(_joined(src)):
+            offenders.append((rel, "host built in pieces", _HOST_TAIL.search(_joined(src)).group(0)))
+        for pat in _SDK_PATTERNS:
             if pat.search(src):
-                offenders.append((rel, pat.pattern))
+                offenders.append((rel, "sdk", pat.pattern))
         if not rel.startswith("tests" + os.sep):
             for pat in _PATH_PATTERNS:
                 if pat.search(src):
-                    offenders.append((rel, pat.pattern))
+                    offenders.append((rel, "path", pat.pattern))
         if rel.startswith("requirements") and re.search(r"zernio|late-sdk", src, re.I):
             offenders.append((rel, "zernio sdk requirement"))
     assert offenders == [], (
-        "Only tools/zernio_lock.py may hold Zernio's API host, a posts/review path or "
-        f"the zernio SDK. Route the call through the lock instead: {offenders}")
+        "Only tools/zernio_lock.py may hold Zernio's API host (or a Zernio URL/BASE env "
+        "var), a posts/review path or the zernio SDK. Route the call through the lock "
+        f"instead: {offenders}")
+
+
+@pytest.mark.parametrize("src", [
+    'u = "https://' + _ZHOST + '/api/v1/posts"',
+    'u = "https://api.' + _ZHOST + '/v1"',
+    'u = "https://zer" + "nio' + _DOTCOM + '/api/v1"',
+    'u = ("https://zer"\n     "nio' + _DOTCOM + '/api")',
+    'u = "".join(["https://zer", "nio", "' + _DOTCOM + '"])',
+    "u = 'zer' + \\\n    'nio" + _DOTCOM + "'",
+    'u = f"https://{h}' + _DOTCOM + '/api/v1"',
+    'u = "https://" + h + "' + _DOTCOM + '/api"',
+    'b = os.getenv("' + "OINREZ"[::-1] + '_BASE_URL")',
+    'b = os.environ["' + "oinrez"[::-1] + '_api_url"]',
+    'B = "' + "OINREZ"[::-1] + '_" + "BASE"',
+    'u = "https://evil-media.' + _ZHOST + '/x"',
+    'u = "https://x.docs.' + _ZHOST + '/x"',
+    'u = "https://' + _OLD_HOST + '/api"',
+])
+def test_the_host_scan_catches_every_spelling(src):
+    """The scan above must not be beaten by a host or base URL split into pieces."""
+    found = (_zernio_host_hits(src) or _zernio_env_url_names(src)
+             or _HOST_TAIL.search(_joined(src)))
+    assert found, src
+
+
+@pytest.mark.parametrize("src", [
+    'u = "https://media.' + _ZHOST + '/i.png"',
+    'u = "https://docs.' + _ZHOST + '/api"',
+    'def get_' + "oinrez"[::-1] + '_connect_url(): pass',
+])
+def test_the_host_scan_lets_named_non_api_hosts_through(src):
+    assert not _zernio_host_hits(src)
+    assert not _zernio_env_url_names(src)
+    assert not _HOST_TAIL.search(_joined(src))
 
 
 def test_the_lock_file_is_the_one_that_holds_them():
     src = open(os.path.join(REPO, LOCK_FILE), encoding="utf-8").read()
-    assert any(p.search(src) for p in _HOST_PATTERNS)
+    assert _zernio_host_hits(src)
 
 
 def test_former_host_files_read_through_the_lock_with_get_only(sent, monkeypatch):

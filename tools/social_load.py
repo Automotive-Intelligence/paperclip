@@ -174,8 +174,8 @@ class MediaUnreachableError(RuntimeError):
 
     Zernio fetches media only at PUBLISH time (days after we schedule), so an
     external URL that 404s by then fails the post silently. We re-host every
-    non-media.zernio.com URL onto Zernio's CDN up front. If a source can't be
-    fetched, rehost_media_urls raises THIS (carrying the offending .url and
+    URL not already on Zernio's media host onto Zernio's CDN up front. If a
+    source can't be fetched, rehost_media_urls raises THIS (carrying the offending .url and
     .content_id). load_jobs catches it and SKIPS-AND-FLAGS only that one job —
     it no longer aborts the whole batch — so every reachable job still schedules.
     (3 WD posts failed this way: agency-pricing-hero.png.)"""
