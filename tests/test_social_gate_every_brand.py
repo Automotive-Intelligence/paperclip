@@ -242,6 +242,15 @@ from tools import zernio
 attempt("reply_comment", lambda: zernio.reply_to_comment("a", "c", "hi"))
 from services import concierge
 out["concierge_send"] = concierge._zernio_send("conv", "hi", "a")
+concierge.LIVE = True
+concierge.BRAND_HOLD = set()
+concierge.INBOX_BRANDS = {"1": "*"}
+out["chatwoot_send"] = concierge._send(1, 77, "hi")
+concierge._claude = lambda system, user: "Book here: automotiveintelligence.io/diagnostic-call"
+cw = concierge.handle_webhook({"event": "message_created", "message_type": "incoming",
+    "content": "Send the DIAGNOSTIC", "account": {"id": 1},
+    "conversation": {"id": 77, "display_id": 77, "inbox_id": "1", "meta": {}}})
+out["chatwoot_webhook_status"] = cw.get("send_status")
 from services import social_outbox as so
 writes = []
 so._put = lambda *a: writes.append(a[0])
@@ -284,6 +293,10 @@ def test_no_env_var_found_in_the_code_opens_the_lock_or_releases_a_pack(tmp_path
         assert out[k] in ("ZernioLockRefused", "NotImplementedError"), (k, out[k])
     assert out["create"] == "ZernioLockRefused"
     assert out["concierge_send"] == 403
+    # Chatwoot DM road (TP ruling Dec 15): refused under every setting. Any HTTP
+    # attempt in the probe raises, so a 403 return proves nothing was sent.
+    assert out["chatwoot_send"] == 403
+    assert out["chatwoot_webhook_status"] == 403
     assert out["export_released"] is False and out["export_writes"] == 0
     assert out["loader"] == "held_by_gate"
     assert out["post_writes"] == []

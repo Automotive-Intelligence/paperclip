@@ -1,7 +1,9 @@
 """The Concierge — AI-native DM/chat responder (deliverable 152).
 
 Chatwoot Agent Bot webhook -> this brain -> reply via Chatwoot API.
-SHADOW MODE by default: logs + drafts, sends nothing, until CONCIERGE_LIVE=1.
+SHADOW MODE by default: logs + drafts, sends nothing. APPROVAL GATE (step 1, R11):
+even with CONCIERGE_LIVE=1 no reply is sent on either road (Chatwoot or Zernio);
+LIVE now only allows the human handoff (opening the conversation to a person).
 Brain rules: per-brand voice, wired-CTA registry ONLY, no pricing, no em-dashes,
 hot-thread handoff (conversation opened to human inbox) on qualification signal.
 """
@@ -67,11 +69,14 @@ def _claude(system, user):
     return "\n".join(texts).strip()
 
 def _send(account_id, conversation_id, text):
-    r = requests.post(f"{CHATWOOT_URL}/api/v1/accounts/{account_id}/conversations/{conversation_id}/messages",
-        timeout=15, headers={"api_access_token": BOT_TOKEN}, json={"content": text})
-    if r.status_code >= 300:
-        logging.error("[concierge] chatwoot send FAILED %s: %s", r.status_code, r.text[:200])
-    return r.status_code
+    """APPROVAL GATE (step 1, R11; TP ruling Dec 15): a Chatwoot DM reply is public
+    words under a brand, so it waits for Michael like a post. This refuses to send
+    under ANY setting, CONCIERGE_LIVE included, and makes no HTTP call. The draft
+    stays in the receipt log. How Michael approves a DM draft is a step 2 design
+    question; until then this fails closed, like the Zernio DM path."""
+    logging.warning("[concierge] chatwoot reply HELD by the approval gate, nothing sent "
+                    "acct=%s conv=%s", account_id, conversation_id)
+    return 403
 
 def _handoff(account_id, conversation_id):
     requests.post(f"{CHATWOOT_URL}/api/v1/accounts/{account_id}/conversations/{conversation_id}/toggle_status",
@@ -116,7 +121,8 @@ def handle_webhook(payload: dict) -> dict:
                "in": text[:120], "reply": (reply or "")[:200]}
     logging.info("[concierge] %s", json.dumps(receipt))
     if LIVE and account_id and conv_id and (brand not in BRAND_HOLD):
-        if reply and not hot: _send(account_id, conv_id, reply)   # HOT -> suppress auto-reply
+        if reply and not hot:                                      # HOT -> suppress auto-reply
+            receipt["send_status"] = _send(account_id, conv_id, reply)  # gate: always 403
         if hot: _handoff(account_id, conv_id)
     return receipt
 

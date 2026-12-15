@@ -116,3 +116,59 @@ def test_no_reply_route_is_on_the_allow_list(sent):
         with pytest.raises(L.ZernioLockRefused):
             L.call("POST", path, {"message": "hi", "accountId": "a"})
     assert sent == []
+
+
+# --------------------------------------------------------------------------- Chatwoot road
+# TP ruling Dec 15: the Chatwoot DM road is inside the gate too (R11).
+
+def _cw_payload(text, inbox_id="1", conv_id=77):
+    return {"event": "message_created", "message_type": "incoming", "content": text,
+            "account": {"id": 1},
+            "conversation": {"id": conv_id, "display_id": conv_id, "inbox_id": inbox_id,
+                             "meta": {"channel": "Channel::Api"}}}
+
+
+@pytest.fixture
+def chatwoot_http(monkeypatch):
+    """Records every HTTP call the concierge module makes (Chatwoot or anything)."""
+    from services import concierge as c
+    calls = []
+    monkeypatch.setattr(c.requests, "post", lambda url, **kw: calls.append(url) or _Resp({}))
+    monkeypatch.setattr(c.requests, "get", lambda url, **kw: calls.append(url) or _Resp({}))
+    return calls
+
+
+def test_chatwoot_send_helper_makes_no_http_call(chatwoot_http):
+    from services import concierge as c
+    assert c._send(1, 77, "Here is the link.") == 403
+    assert chatwoot_http == []
+
+
+@pytest.mark.parametrize("kw,inbox_brands", [
+    ("DIAGNOSTIC", {"1": "*"}), ("PLAYBOOK", {"1": "*"}), ("SAMPLE", {"1": "*"}),
+    ("BUILD", {"1": "*"}), ("DEMO2", {"1": "*"}), ("DIAGNOSTIC", {"1": "avi"}),
+])
+def test_chatwoot_reply_sends_nothing_even_when_live(chatwoot_http, monkeypatch, kw, inbox_brands):
+    from services import concierge as c
+    monkeypatch.setenv("CONCIERGE_LIVE", "1")
+    monkeypatch.setattr(c, "LIVE", True)
+    monkeypatch.setattr(c, "BRAND_HOLD", set())
+    monkeypatch.setattr(c, "INBOX_BRANDS", inbox_brands)
+    with mock.patch.object(c, "_claude", return_value="Here is the link you asked for."):
+        receipt = c.handle_webhook(_cw_payload(f"Please send the {kw}"))
+    assert receipt["reply"] and receipt["hot"] is False       # it WOULD have replied
+    assert receipt["send_status"] == 403                      # the gate held it
+    assert not any("/messages" in u for u in chatwoot_http)   # no reply left paperclip
+    assert chatwoot_http == []                                # not hot: no handoff either
+
+
+def test_chatwoot_hot_message_still_hands_off_to_a_human_but_sends_no_reply(chatwoot_http, monkeypatch):
+    """The handoff only opens the conversation to a person (no public words), so
+    LIVE still allows it. The reply itself never goes."""
+    from services import concierge as c
+    monkeypatch.setattr(c, "LIVE", True)
+    monkeypatch.setattr(c, "BRAND_HOLD", set())
+    monkeypatch.setattr(c, "INBOX_BRANDS", {"1": "*"})
+    with mock.patch.object(c, "_claude", return_value="Sure."):
+        c.handle_webhook(_cw_payload("What is the price of the DIAGNOSTIC?"))
+    assert chatwoot_http and all(u.endswith("/toggle_status") for u in chatwoot_http)
