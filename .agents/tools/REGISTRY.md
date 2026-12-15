@@ -72,7 +72,6 @@ Quick reference for AI agents to discover tool capabilities and integration meth
 | pendo | Product Analytics | ✓ | - | [✓](clis/pendo.js) | - | [pendo.md](integrations/pendo.md) |
 | similarweb | Competitive Intelligence | ✓ | - | [✓](clis/similarweb.js) | - | [similarweb.md](integrations/similarweb.md) |
 | airops | AI Content | ✓ | - | [✓](clis/airops.js) | - | [airops.md](integrations/airops.md) |
-| buffer | Social | ✓ | - | [✓](clis/buffer.js) | - | [buffer.md](integrations/buffer.md) |
 | zernio | Social | ✓ | - | - | ✓ | [zernio.md](integrations/zernio.md) |
 | replicate | AI Creative | ✓ | - | - | ✓ | [replicate.md](integrations/replicate.md) |
 | wistia | Video | ✓ | - | [✓](clis/wistia.js) | - | [wistia.md](integrations/wistia.md) |
@@ -250,9 +249,9 @@ Social media scheduling, management, and analytics.
 
 | Tool | Best For | Notes |
 |------|----------|-------|
-| **buffer** | Social scheduling, analytics | Multi-platform |
+| **zernio** | Social scheduling, analytics | Multi-platform; posts only through paperclip's approval gate |
 
-**Agent recommendation**: Buffer for scheduling and analytics across social platforms.
+**Agent recommendation**: Zernio, through paperclip's approval gate (tools/zernio_lock.py): posts are created as pending_approval and wait for Michael. Buffer was removed in Dec 2026 (approval gate step 1).
 
 ### Video
 
