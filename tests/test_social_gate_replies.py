@@ -9,6 +9,8 @@ env says. Every send goes to a fake transport; nothing touches the network.
 """
 from __future__ import annotations
 
+import os
+import re
 from unittest import mock
 
 import pytest
@@ -172,3 +174,104 @@ def test_chatwoot_hot_message_still_hands_off_to_a_human_but_sends_no_reply(chat
     with mock.patch.object(c, "_claude", return_value="Sure."):
         c.handle_webhook(_cw_payload("What is the price of the DIAGNOSTIC?"))
     assert chatwoot_http and all(u.endswith("/toggle_status") for u in chatwoot_http)
+
+
+# --------------------------------------------------------------------------- R11 static scan
+# Only services/concierge.py may build a Chatwoot reply call, and there _send is
+# held (it makes no HTTP call). This scan fails if any other file builds Chatwoot's
+# conversation messages path, or holds a Chatwoot API host together with
+# "messages", in any form, including pieces joined with +, commas, a backslash
+# line break or Python's implicit join. Same file set as test 2: code, config and
+# web files, static/ included; markdown is prose and is not scanned.
+# Words this scan hunts for are written backwards so this file never matches itself.
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_CW_ALLOWED = os.path.join("services", "concierge.py")
+_CONV, _MSGS = "snoitasrevnoc"[::-1], "segassem"[::-1]
+_CW = "toowtahc"[::-1]
+_CW_EXT = {".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".sh", ".yaml",
+           ".yml", ".json", ".toml", ".cfg", ".ini", ".html", ".htm", ".css"}
+_CW_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache"}
+_CW_JOIN = re.compile(r"[\"'`]\s*(?:\\\s*)?[+,]?\s*(?:\\\s*)?[\"'`]")
+# conversations/<anything but a slash>/messages once quotes, +, commas and spaces
+# are gone: f-strings, %s, .format, "a/" + id + "/b" and template literals all
+# land here. Zernio's inbox path (/inbox/conversations/...) is not Chatwoot and is
+# governed by the lock's allow-list, which refuses it.
+_CW_PATH = re.compile(r"(?<!/inbox)/" + _CONV + r"/[^/]{1,80}/" + _MSGS)
+# The same three pieces as separate items of a join, as in "/".join([..]) or
+# posixpath.join(base, <conversations>, cid, <messages>).
+_CW_PARTS = re.compile(r"[\"'`]/?" + _CONV + r"/?[\"'`]\s*,[^;]{1,120}?,\s*[\"'`]/?"
+                       + _MSGS + r"/?[\"'`]", re.S)
+# A Chatwoot API host: the env names that carry it, Chatwoot's cloud host, or the
+# WD portal Chatwoot runs on.
+_CW_HOST = re.compile(_CW + r"[_-]?(url|base|host|api_?url|domain)\b|" + _CW + r"\.com|"
+                      + re.escape("oc.latigidpihsrow.latrop"[::-1]))
+_CW_WORD = re.compile(r"\b" + _MSGS + r"\b")
+
+
+def _cw_files():
+    for root, dirs, files in os.walk(_REPO):
+        dirs[:] = [d for d in dirs if d not in _CW_SKIP]
+        for f in files:
+            if os.path.splitext(f)[1] in _CW_EXT:
+                yield os.path.relpath(os.path.join(root, f), _REPO)
+
+
+def _cw_hits(src):
+    joined = _CW_JOIN.sub("", src).lower()
+    squashed = re.sub(r"[\s\"'`+,]", "", src).lower()
+    hits = []
+    if _CW_PATH.search(squashed):
+        hits.append("conversation messages path")
+    if _CW_PARTS.search(src.lower()):
+        hits.append("conversation messages path in join pieces")
+    if _CW_HOST.search(joined) and _CW_WORD.search(joined):
+        hits.append("chatwoot host plus messages")
+    return hits
+
+
+def test_only_concierge_builds_a_chatwoot_reply_call():
+    offenders = []
+    for rel in _cw_files():
+        if rel == _CW_ALLOWED:
+            continue
+        try:
+            src = open(os.path.join(_REPO, rel), encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        for hit in _cw_hits(src):
+            offenders.append((rel, hit))
+    assert offenders == [], (
+        "Only services/concierge.py may build a Chatwoot reply call, and there it is "
+        f"held by the approval gate (R11). Found: {offenders}")
+
+
+_H = "oc.latigidpihsrow.latrop"[::-1]
+_U = _CW.upper() + "_URL"
+
+
+@pytest.mark.parametrize("src", [
+    'u = f"{BASE}/api/v1/accounts/{a}/' + _CONV + '/{c}/' + _MSGS + '"',
+    'u = BASE + "/api/v1/accounts/" + a + "/' + _CONV + '/" + str(c) + "/' + _MSGS + '"',
+    'u = "/' + _CONV + '/%s/' + _MSGS + '" % c',
+    'u = "/' + _CONV + '/{}/' + _MSGS + '".format(c)',
+    'u = `${base}/' + _CONV + '/${id}/' + _MSGS + '`',
+    'u = "/' + _CONV[:4] + '" "' + _CONV[4:] + '/" + c + "/mess" + "ages"',
+    'u = "/".join([base, "' + _CONV + '", str(c), "' + _MSGS + '"])',
+    'u = posixpath.join(base, "' + _CONV + '", c, "' + _MSGS + '")',
+    'b = os.getenv("' + _U + '")\nrequests.post(b + "/x", json={"' + _MSGS + '": 1})',
+    'b = "https://' + _H + '"\nmsg_path = "' + _MSGS + '"',
+    'b = "https://app.' + _CW + chr(46) + 'com"\nk = "' + _MSGS + '"',
+    'b = "https://por" + "tal' + _H[6:] + '"\nk = "mess" + "ages"',
+])
+def test_the_chatwoot_scan_catches_every_spelling(src):
+    assert _cw_hits(src), src
+
+
+@pytest.mark.parametrize("src", [
+    'u = "/' + _CONV + '/' + _MSGS + '"',                       # GHL: no conversation id
+    'u = f"/inbox/' + _CONV + '/{c}/' + _MSGS + '"',            # Zernio inbox, lock refuses it
+    'u = f"{BASE}/' + _CONV + '/{c}/toggle_status"',              # handoff, not a reply
+    'h = "' + _H + '"  # reachability probe only',
+])
+def test_the_chatwoot_scan_lets_other_paths_through(src):
+    assert not _cw_hits(src), src
