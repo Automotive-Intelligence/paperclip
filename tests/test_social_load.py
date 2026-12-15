@@ -114,10 +114,12 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(route_for_brand("avi"), "zernio")
         self.assertEqual(route_for_brand("Automotive Intelligence"), "zernio")
 
-    def test_pp_routes_buffer(self):
-        from tools.social_load import route_for_brand
-        self.assertEqual(route_for_brand("paperandpurpose"), "buffer")
-        self.assertEqual(route_for_brand("Paper & Purpose"), "buffer")
+    def test_pp_has_no_rail_after_buffer_removal(self):
+        # Approval gate step 1, R7: the Buffer rail is gone; P&P is held, never posted.
+        from tools.social_load import route_for_brand, NoRailError
+        for name in ("paperandpurpose", "Paper & Purpose"):
+            with self.assertRaises(NoRailError):
+                route_for_brand(name)
 
     def test_wd_blocked_until_rename(self):
         from tools.social_load import route_for_brand, WdBlockedError
@@ -276,7 +278,7 @@ class TestLoadJobs(unittest.TestCase):
                         commit=False, rails=rails, cfg={"wd_rename_done": True})
         self.assertEqual(res[0]["action"], "dry-run")
 
-    def test_pp_goes_to_buffer_as_draft(self):
+    def test_pp_is_blocked_not_drafted(self):
         from tools.social_load import load_jobs
         rails, calls = _fake_rails()
         with tempfile.TemporaryDirectory() as d:
@@ -287,8 +289,9 @@ class TestLoadJobs(unittest.TestCase):
                                 commit=True, rails=rails)
             finally:
                 del os.environ["SOCIAL_REGISTRY_PATH"]
-        self.assertEqual(res[0]["action"], "drafted")
-        self.assertEqual(len(calls["draft"]), 1)
+        # Approval gate step 1, R7: no Buffer rail, so nothing is drafted or posted.
+        self.assertEqual(res[0]["action"], "blocked")
+        self.assertEqual(calls["draft"], [])
         self.assertEqual(calls["publish"], [])
 
     def test_bookd_reaches_schedule_path_not_blocked(self):
