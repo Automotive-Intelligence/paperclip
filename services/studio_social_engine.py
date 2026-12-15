@@ -243,7 +243,18 @@ def schedule_brand(brand_cfg: dict, produced: Dict[str, Any], week_monday: str,
     # every other brand's call is unchanged.
     stack = {"allow_stack": True} if brand_cfg.get("stack_on_shared_profile") else {}
     summary = run_social_load(jobs, commit=commit, **stack)
-    return {"scheduled": summary.get("results", []), "skips": skips,
+    results = summary.get("results", [])
+    if commit and not any(r.get("action") == "scheduled" for r in results):
+        # Nothing reached Zernio as a post. With the approval gate on, that is
+        # what happens to every post without a gate record (step 1). Report it as
+        # HELD, never as a scheduled run, so the run's own check stays honest.
+        reasons = sorted({str((r.get("detail") or {}).get("reason") or r.get("action"))
+                          for r in results if isinstance(r.get("detail"), dict)})
+        return {"scheduled": results, "skips": skips, "counts": summary.get("counts", {}),
+                "held": True, "ok": False,
+                "reason": "nothing scheduled: " + ("; ".join(reasons) or summary.get("error")
+                                                   or "no job reached Zernio")}
+    return {"scheduled": results, "skips": skips,
             "counts": summary.get("counts", {}), "held": False, "ok": summary.get("ok", True)}
 
 

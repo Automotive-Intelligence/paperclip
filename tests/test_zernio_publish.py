@@ -20,7 +20,9 @@ class TestPublishToZernioUnwrap(unittest.TestCase):
     ACCT = "6a1111111111111111111111"
 
     def _call(self, fake_response):
-        with patch("tools.zernio._zernio_request", return_value=fake_response) as m:
+        # The lock's create_post is faked here: these tests are about unwrapping
+        # the response. The lock's own rules are tested in test_social_gate_lock.py.
+        with patch("tools.zernio_lock.create_post", return_value=fake_response) as m:
             result = publish_to_zernio(
                 content="hello world",
                 platforms=["twitter"],
@@ -47,12 +49,11 @@ class TestPublishToZernioUnwrap(unittest.TestCase):
         self.assertEqual(result.get("status"), "published")
 
     def test_posts_to_correct_endpoint(self):
-        """Sanity: still POSTs to /posts with the content in the body."""
+        """Sanity: the create goes through the lock's create_post with the content."""
         _, m = self._call({"post": {"_id": "x", "status": "scheduled"}})
         args, kwargs = m.call_args
-        self.assertEqual(args[0], "POST")
-        self.assertEqual(args[1], "/posts")
-        self.assertEqual(args[2]["content"], "hello world")
+        self.assertEqual(args[0]["content"], "hello world")
+        self.assertNotIn("publishNow", args[0])
 
 
 if __name__ == "__main__":

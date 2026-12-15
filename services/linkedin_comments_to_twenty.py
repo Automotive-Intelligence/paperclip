@@ -36,13 +36,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 from urllib.parse import quote
 
-import requests
-
 from services.agent_driveway_cadence import TwentyClient, _data, _f, iso, parse_ts
 
 logger = logging.getLogger(__name__)
 
-ZERNIO_BASE = "https://zernio.com/api/v1"
 AVI_LINKEDIN_PAGE = "6b00cfbe45c79bf4509b8ec7"  # Zernio account: Automotive Intelligence page
 MICHAEL_MEMBER_ID = "e4a89242-16d9-4350-b235-90098b1bb0bf"  # AvI Twenty workspace member
 SKIP_PROFILE_SLUGS = {"michaelrodriguez1"}  # Michael's own comments are not signals
@@ -57,12 +54,12 @@ Zget = Callable[[str, Dict], Dict]
 # ── Zernio (read only) ───────────────────────────────────────────────────────
 
 def zernio_get(path: str, params: Dict) -> Dict:
-    key = (os.getenv("ZERNIO_API_KEY") or "").strip()
-    r = requests.get(ZERNIO_BASE + path, params=params, timeout=30,
-                     headers={"Authorization": "Bearer " + key})
-    if r.status_code >= 300:
-        raise RuntimeError(f"Zernio GET {path} {r.status_code} {r.text[:200]}")
-    return r.json() or {}
+    """GET only, through the approval gate's lock (tools/zernio_lock.py)."""
+    from tools import zernio_lock
+    try:
+        return zernio_lock.get(path, params=params, timeout=30) or {}
+    except Exception as e:
+        raise RuntimeError(f"Zernio GET {path} failed: {e}") from e
 
 
 def _walk(comments: Iterable[Dict]) -> Iterable[Dict]:

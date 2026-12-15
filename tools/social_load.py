@@ -481,11 +481,23 @@ def load_jobs(jobs: List["PostJob"], commit: bool = False, allow_stack: bool = F
                 psd["firstComment"] = tag_links(psd["firstComment"], job.platform, brand,
                                                 job.content_id, job.entry_point, str(i))
             extra = {"platform_specific_data": psd} if psd else {}
-            res = r["zernio_publish"](content=content, platforms=[job.platform],
-                                      account_ids=[job.account_id] if job.account_id else None,
-                                      scheduled_for=job.scheduled_for,
-                                      media_urls=media_urls or None, timezone=job.tz,
-                                      **extra)
+            from tools.zernio_lock import ZernioLockRefused
+            try:
+                res = r["zernio_publish"](content=content, platforms=[job.platform],
+                                          account_ids=[job.account_id] if job.account_id else None,
+                                          scheduled_for=job.scheduled_for,
+                                          media_urls=media_urls or None, timezone=job.tz,
+                                          **extra)
+            except ZernioLockRefused as e:
+                # The approval gate refused this post (no gate record, publish now,
+                # a past slot...). Nothing was sent. Hold THIS job, loudly, and
+                # keep going; a held job is never counted as scheduled.
+                logger.warning("[social_load] HELD BY GATE %s/%s content_id=%s: %s",
+                               brand, job.platform, job.content_id, e.reason)
+                results.append({"job": job, "action": "held_by_gate",
+                                "detail": {"reason": e.reason, "content_id": job.content_id,
+                                           "platform": job.platform, "brand": brand}})
+                continue
             append_registry({"brand": brand, "rail": "zernio", "platform": job.platform,
                              "account_id": job.account_id, "post_id": res.get("_id"),
                              "scheduled_for": job.scheduled_for, "tz": job.tz,

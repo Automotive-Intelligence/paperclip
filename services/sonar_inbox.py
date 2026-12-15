@@ -22,13 +22,10 @@ import logging
 import os
 from typing import Any, Dict, List, Set
 
-import requests
-
 from services.database import execute_query, fetch_all
 
 logger = logging.getLogger(__name__)
 
-_BASE = "https://zernio.com/api/v1"
 _EXCLUDE = ("bookd", "book'd", "ryan", "velazquez", "paper", "purpose")  # Book'd/Ryan + P&P are not Sonar's
 _SOURCES = (
     ("comment",    "/inbox/comments", {"limit": 100}),
@@ -48,20 +45,17 @@ CREATE TABLE IF NOT EXISTS sonar_handled (
 
 
 def _pull(endpoint: str, params: dict) -> List[dict]:
-    key = (os.getenv("ZERNIO_API_KEY") or "").strip()
-    if not key:
+    """Read only, through the approval gate's lock (tools/zernio_lock.py)."""
+    if not (os.getenv("ZERNIO_API_KEY") or "").strip():
         logger.error("[sonar] ZERNIO_API_KEY missing")
         return []
+    from tools import zernio_lock
     try:
-        r = requests.get(f"{_BASE}{endpoint}", headers={"Authorization": f"Bearer {key}"},
-                         params=params, timeout=25)
-    except requests.RequestException as e:
+        data = zernio_lock.get(endpoint, params=params, timeout=25)
+    except Exception as e:
         logger.warning("[sonar] %s pull failed: %s", endpoint, e)
         return []
-    if not r.ok:
-        logger.warning("[sonar] %s %s: %s", endpoint, r.status_code, r.text[:120])
-        return []
-    return (r.json() or {}).get("data", []) or []
+    return (data or {}).get("data", []) or []
 
 
 def _excluded(account: str) -> bool:

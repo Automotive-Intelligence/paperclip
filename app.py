@@ -10220,6 +10220,10 @@ async def postal_inbox_mark_read(
 # write tools — so nothing here posts to a live audience without the 4-gate
 # check. Drafts land in Zernio for review; the human/gate promotes to publish.
 def _social_http_error(e: Exception) -> HTTPException:
+    from tools.zernio_lock import ZernioLockRefused
+    if isinstance(e, ZernioLockRefused):
+        # The approval gate refused the call; nothing was sent to Zernio.
+        return HTTPException(status_code=403, detail=str(e))
     if isinstance(e, ValueError):
         return HTTPException(status_code=400, detail=str(e))
     return HTTPException(status_code=502, detail=f"social tool error: {type(e).__name__}: {e}")

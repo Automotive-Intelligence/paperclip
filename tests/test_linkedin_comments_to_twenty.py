@@ -155,10 +155,14 @@ def test_posts_without_comments_are_not_fetched(tw):
 
 
 def test_zernio_is_only_read():
+    # Approval gate step 1: the module reads Zernio only through the lock's GET.
+    # It holds no HTTP client of its own and no other lock call.
     src = open(lc.__file__).read()
-    assert "requests.get(" in src
-    for verb in ("requests.post", "requests.put", "requests.patch", "requests.delete", "requests.request"):
-        assert verb not in src
+    assert "zernio_lock.get(" in src
+    assert "requests" not in src
+    for call in ("zernio_lock.call(", "zernio_lock.create_post(", "zernio_lock.upload_media(",
+                 "zernio_lock.reject_post(", "zernio_lock.update_post(", "zernio_lock.delete_post("):
+        assert call not in src
 
 
 def test_kill_switch(tw, monkeypatch):
