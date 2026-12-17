@@ -214,19 +214,67 @@ def zernio_item(body: Dict[str, Any], *, profile_id: str,
     }
 
 
+# Z1 (Security): Zernio's copy of a post is read field by field. Only the fields
+# our create sends are read into the fingerprint; only the server's own fields
+# (ids, status, timestamps, platform results, analytics) are ignored. ANY other
+# field that is not empty, at the top level, in a platform entry or in a media
+# entry, raises: a title, tags, hashtags, mentions, a non-public visibility, alt
+# text or anything unknown, added in the dashboard or by API. The post is then
+# unproven, so R8 pulls it back and the approve call is refused.
+_POST_READ = {"content", "platforms", "mediaItems", "scheduledFor", "timezone"}
+_POST_SERVER = {"_id", "id", "__v", "userId", "status", "createdAt", "updatedAt",
+                "publishedAt", "analytics", "platformResults", "profileId",
+                "contentNotRetained"}
+_ENTRY_READ = {"platform", "accountId", "platformSpecificData", "platformSpecificContent",
+               "customContent", "customMedia", "scheduledFor"}
+_ENTRY_SERVER = {"_id", "id", "status", "platformPostId", "platformPostUrl", "publishedAt",
+                 "removedFromPlatformAt", "isTrialReel", "trialGraduationStrategy",
+                 "publishAttempts", "publishRetries", "errorMessage", "errorCategory",
+                 "errorSource", "platformError", "analytics", "createdAt", "updatedAt"}
+_MEDIA_READ = {"url", "type"}
+_MEDIA_SERVER = {"_id", "id", "fileId", "filename", "size", "mimeType", "accountId",
+                 "tiktokProcessed"}
+
+
+def _empty(v: Any) -> bool:
+    if v is None or v is False or v == "" or (isinstance(v, (int, float)) and v == 0
+                                                 and not isinstance(v, bool)):
+        return True
+    if isinstance(v, dict):
+        return all(_empty(x) for x in v.values())
+    if isinstance(v, list):
+        return all(_empty(x) for x in v)
+    return False
+
+
+def _refuse_extra(obj: Dict[str, Any], read: set, server: set, where: str) -> None:
+    for k, v in obj.items():
+        if k in read or k in server or _empty(v):
+            continue
+        if where == "post" and k == "visibility" and v == "public":
+            continue            # the default: an explicit "public" changes nothing public
+        if where == "post" and k == "requiresApproval" and v is True:
+            continue            # the gate's own create flag (an excluded field, D2)
+        raise FingerprintError(f"Zernio's copy carries a field the gate never sends: "
+                               f"{where}.{k} (Z1)")
+
+
 def zernio_body_from_post(post: Dict[str, Any]) -> Dict[str, Any]:
     """Zernio's own copy of a post (GET shape) -> the create-body shape, so the
     checker and the release work the fingerprint out from what Zernio holds.
     Anything content-bearing that our create never sends (custom media, extra
-    platforms) is kept, so it can't match and the post stays unproven."""
+    platforms) is kept, so it can't match and the post stays unproven, and any
+    public field outside the read list raises (Z1)."""
     if isinstance(post, dict) and isinstance(post.get("post"), dict):
         post = post["post"]
     if not isinstance(post, dict):
         raise FingerprintError("Zernio post is not an object")
+    _refuse_extra(post, _POST_READ, _POST_SERVER, "post")
     platforms = []
     for e in post.get("platforms") or []:
         if not isinstance(e, dict):
             raise FingerprintError("Zernio platform entry is not an object")
+        _refuse_extra(e, _ENTRY_READ, _ENTRY_SERVER, "platform")
         aid = e.get("accountId")
         if isinstance(aid, dict):
             aid = aid.get("_id")
@@ -238,11 +286,22 @@ def zernio_body_from_post(post: Dict[str, Any]) -> Dict[str, Any]:
             entry["platformSpecificContent"] = override
         if e.get("customMedia"):
             raise FingerprintError("the post carries per-platform media the gate never sends")
+        if e.get("scheduledFor") and post.get("scheduledFor") and \
+                slot_utc(e["scheduledFor"], post.get("timezone")) != \
+                slot_utc(post["scheduledFor"], post.get("timezone")):
+            raise FingerprintError("a platform entry has its own time the gate never sends (Z1)")
+        if e.get("scheduledFor") and not post.get("scheduledFor"):
+            raise FingerprintError("a platform entry has its own time the gate never sends (Z1)")
         platforms.append(entry)
     body: Dict[str, Any] = {"content": post.get("content"), "platforms": platforms}
     if post.get("mediaItems"):
-        body["mediaItems"] = [{"url": m.get("url"), "type": m.get("type")}
-                              for m in post["mediaItems"] if isinstance(m, dict)]
+        items = []
+        for m in post["mediaItems"]:
+            if not isinstance(m, dict):
+                raise FingerprintError("Zernio media entry is not an object")
+            _refuse_extra(m, _MEDIA_READ, _MEDIA_SERVER, "media")
+            items.append({"url": m.get("url"), "type": m.get("type")})
+        body["mediaItems"] = items
     if post.get("scheduledFor"):
         body["scheduledFor"] = post["scheduledFor"]
         if post.get("timezone"):
