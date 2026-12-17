@@ -1,6 +1,7 @@
 // One-time passkey registration (S2-A). Served only while the window is open in
-// code and no key is pinned. Shows the credential ID and public key so the
-// builder can pin them; every attempt is logged on the server.
+// code and no key is pinned. Takes exactly one registration, then one candidate
+// sign-in against it (logged only, grants nothing). Every attempt is logged on
+// the server; the builder pins from that log.
 "use strict";
 
 function b64urlToBuf(s) {
@@ -50,12 +51,44 @@ async function register() {
       },
       clientExtensionResults: {}
     }});
-    out.textContent = "Registered at " + res.at + ". Tell the TP this time.\n\n" +
+    out.textContent = "Registered at " + res.at + ". Now tap \"Sign in once\" below.\n\n" +
       "credential_id: " + res.credential_id + "\npublic_key: " + res.public_key;
+    var c = document.getElementById("candidate");
+    if (c) c.hidden = false;
   } catch (e) { out.textContent = "Not registered: " + e.message; }
+}
+
+// S2-A candidate sign-in: one sign-in against the key just registered. It grants
+// nothing (no session, no queue, no approval); the server only logs it.
+async function candidate() {
+  var out = document.getElementById("out");
+  try {
+    var start = await post("/gate/register/candidate/options");
+    var o = start.options;
+    var cred = await navigator.credentials.get({publicKey: {
+      challenge: b64urlToBuf(o.challenge), rpId: o.rpId, timeout: o.timeout,
+      userVerification: "required",
+      allowCredentials: o.allowCredentials.map(function (c) {
+        return {type: "public-key", id: b64urlToBuf(c.id)};
+      })
+    }});
+    var res = await post("/gate/register/candidate/verify", {nonce: start.nonce, credential: {
+      id: cred.id, rawId: bufToB64url(cred.rawId), type: cred.type,
+      response: {
+        clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+        authenticatorData: bufToB64url(cred.response.authenticatorData),
+        signature: bufToB64url(cred.response.signature),
+        userHandle: cred.response.userHandle ? bufToB64url(cred.response.userHandle) : null
+      },
+      clientExtensionResults: {}
+    }});
+    out.textContent += "\n\nSigned in once at " + res.at + ". " + res.note;
+  } catch (e) { out.textContent += "\n\nSign-in not confirmed: " + e.message; }
 }
 
 document.addEventListener("DOMContentLoaded", function () {
   var b = document.getElementById("register");
   if (b) b.addEventListener("click", register);
+  var c = document.getElementById("candidate");
+  if (c) c.addEventListener("click", candidate);
 });

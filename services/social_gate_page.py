@@ -424,10 +424,27 @@ async def register_page(request: Request):
     if not _host_ok(request) or not passkey.registration_open():
         return _404()
     return _resp(_page("Register your passkey",
-                       "<h1>Register your passkey</h1><p>Do this once, on your phone, at the "
-                       "time you tell the TP. Then tell the TP the time.</p>"
+                       "<h1>Register your passkey</h1><p>Do this once, on your phone. Register, "
+                       "then sign in once. Then tell the TP the time and that it was you.</p>"
                        "<button id=\"register\">Register with Face ID</button>"
+                       "<button id=\"candidate\" hidden>Sign in once</button>"
                        "<pre id=\"out\"></pre>", script="register.js"))
+
+
+def _already_registered(db) -> bool:
+    return any(r.get("outcome") == "registered" for r in db.registrations_all())
+
+
+def _refuse_extra_registration(request: Request, db, now: datetime,
+                               credential_id: Optional[str] = None) -> Response:
+    """S2-A condition 2: the window takes exactly one registration. A later attempt
+    is refused and logged, and that voids the pin (pin_candidate refuses)."""
+    db.log_registration({"credential_id": credential_id, "outcome": "refused",
+                         "user_agent": (request.headers.get("user-agent") or "")[:400]}, now)
+    _brief("Approval page: a second passkey registration was attempted; the pin is void "
+           "and the process starts over", f"gate:extra-registration:{now:%Y-%m-%dT%H:%M}")
+    return _resp({"error": "a passkey is already registered in this window; this attempt "
+                           "is logged and the pin is void"}, status=403)
 
 
 @router.post("/register/options")
@@ -435,6 +452,8 @@ async def register_options(request: Request):
     if not _host_ok(request) or not _origin_ok(request) or not passkey.registration_open():
         return _404()
     now = _now()
+    if _already_registered(get_db()):
+        return _refuse_extra_registration(request, get_db(), now)
     nonce = secrets.token_urlsafe(32)
     challenge = hashlib.sha256(F.canonical_json({"purpose": "register", "nonce": nonce})).digest()
     get_db().put_nonce(nonce, "register", {}, now + NONCE_TTL)
@@ -452,6 +471,8 @@ async def register_verify(request: Request):
     ua = (request.headers.get("user-agent") or "")[:400]
     raw_id = str((data.get("credential") or {}).get("id") or "")[:400] \
         if isinstance(data.get("credential"), dict) else ""
+    if _already_registered(db):
+        return _refuse_extra_registration(request, db, now, raw_id or None)
     payload = db.take_nonce(nonce, "register", now)
     try:
         if payload is None:
@@ -465,3 +486,59 @@ async def register_verify(request: Request):
     db.log_registration({**reg, "user_agent": ua, "outcome": "registered"}, now)
     return _resp({"registered": True, "at": now.isoformat(timespec="seconds"),
                   "credential_id": reg["credential_id"], "public_key": reg["public_key"]})
+
+
+# --------------------------------------------------------------------------- S2-A candidate sign-in
+# CTO ruling 1 (section 11), accepted by Security on conditions. Right after the
+# one registration, Michael signs in once against it. It GRANTS NOTHING: no
+# session cookie, no session row, no queue, no approval, no sign count. The time
+# and the result are logged, for pin_candidate() to read.
+def _candidate_challenge(nonce: str, expiry: str) -> bytes:
+    return hashlib.sha256(F.canonical_json({"v": 1, "purpose": "candidate_signin",
+                                            "nonce": nonce, "expiry": expiry})).digest()
+
+
+@router.post("/register/candidate/options")
+async def candidate_options(request: Request):
+    if not _host_ok(request) or not _origin_ok(request) or not passkey.registration_open():
+        return _404()
+    now = _now()
+    db = get_db()
+    try:
+        reg = passkey.the_one_registration(db.registrations_all())
+    except passkey.PasskeyRefused as e:
+        return _resp({"error": str(e)}, status=409)
+    nonce = secrets.token_urlsafe(32)
+    expiry = (now + NONCE_TTL).strftime("%Y-%m-%dT%H:%M:%SZ")
+    db.put_nonce(nonce, "candidate", {"expiry": expiry}, now + NONCE_TTL)
+    return _resp({"nonce": nonce,
+                  "options": passkey.candidate_options(_candidate_challenge(nonce, expiry), reg)})
+
+
+@router.post("/register/candidate/verify")
+async def candidate_verify(request: Request):
+    if not _host_ok(request) or not _origin_ok(request) or not passkey.registration_open():
+        return _404()
+    now = _now()
+    db = get_db()
+    data = await _json(request)
+    nonce = str(data.get("nonce") or "")
+    ua = (request.headers.get("user-agent") or "")[:400]
+    raw_id = str((data.get("credential") or {}).get("id") or "")[:400] \
+        if isinstance(data.get("credential"), dict) else ""
+    payload = db.take_nonce(nonce, "candidate", now)
+    try:
+        if payload is None:
+            raise passkey.PasskeyRefused("that challenge is unknown, used or expired")
+        reg = passkey.the_one_registration(db.registrations_all())
+        passkey.verify_candidate_signin(data.get("credential"),
+                                        challenge=_candidate_challenge(nonce, payload["expiry"]),
+                                        registration=reg)
+    except passkey.PasskeyRefused as e:
+        db.log_registration({"credential_id": raw_id, "user_agent": ua,
+                             "outcome": passkey.CANDIDATE_REFUSED}, now)
+        return _resp({"logged": True, "ok": False, "error": str(e)}, status=403)
+    db.log_registration({"credential_id": reg["credential_id"], "user_agent": ua,
+                         "outcome": passkey.CANDIDATE_OK}, now)
+    return _resp({"logged": True, "ok": True, "at": now.isoformat(timespec="seconds"),
+                  "note": "Logged only. Tell the TP this time and that it was you."})

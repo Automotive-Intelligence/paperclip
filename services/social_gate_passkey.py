@@ -21,14 +21,24 @@ S2-A, THE ONE-TIME REGISTRATION WINDOW. It opens only by a code change
 (REGISTRATION_WINDOW_OPEN below), never by a setting or a URL. It is closed in
 code by the same commit that pins the key: while a key is pinned the
 registration routes return 404 whatever the flag says. Every attempt is logged
-(time, credential ID, user agent). pin_candidate() refuses to pin unless exactly
-one registration happened, at the time Michael says he registered. After the pin,
-Michael signs in once on the pinned key and the TP gets his word that it was him;
-only then does a builder set PIN_CONFIRMED_BY_TP, and no approval counts before
-that.
+(time, credential ID, user agent). The window takes EXACTLY ONE registration:
+once one is logged, any later attempt is refused and logged, and that voids the
+pin (pin_candidate refuses), so the process starts over.
+
+S2-A AMENDMENT, THE CANDIDATE SIGN-IN (CTO ruling 1, section 11; accepted by
+Security on conditions). Right after registering, Michael signs in once against
+the one logged registration. It GRANTS NOTHING: no session, no queue, no
+approval, no sign count. It is only logged (time, result, credential ID, user
+agent). pin_candidate() pins only if exactly one registration was logged, at the
+time Michael says, and that credential's candidate sign-in succeeded. Then, with
+the TP holding Michael's word that it was him, pin_candidate(write_to=this file)
+writes the pin constants from the log: the ONE pin commit changes only
+PINNED_CREDENTIAL, PIN_CONFIRMED_BY_TP and REGISTRATION_WINDOW_OPEN, nothing
+else (tools/gate_pin.py runs it). No approval counts before that commit.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -239,19 +249,109 @@ def verify_registration(credential: Any, *, challenge: bytes) -> Dict[str, Any]:
             "public_key": _b64url(v.credential_public_key), "sign_count": int(v.sign_count)}
 
 
-def pin_candidate(registrations: List[Dict[str, Any]], said_at: datetime,
-                  tolerance: timedelta = timedelta(minutes=10)) -> Dict[str, str]:
-    """S2-A pin step. Pins only if exactly one registration attempt was logged in
-    the window and it happened at the time Michael says. Anything else refuses:
-    nothing is pinned, the window is closed, and the process starts over."""
-    attempts = [r for r in registrations if r.get("outcome") in ("registered", "refused")]
+REGISTRATION_OUTCOMES = ("registered", "refused")
+CANDIDATE_OK, CANDIDATE_REFUSED = "candidate_signin_ok", "candidate_signin_refused"
+_B64URL = re.compile(r"^[A-Za-z0-9_-]{16,2048}$")
+
+
+def _at(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def the_one_registration(registrations: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """The window's single registration. Any other attempt in the log (a second
+    registration, a refused one) voids it: the process starts over."""
+    attempts = [r for r in registrations if r.get("outcome") in REGISTRATION_OUTCOMES]
     if len(attempts) != 1:
         raise PasskeyRefused(f"{len(attempts)} registration attempts were logged; "
                              "pin only after exactly one. Close the window and start over")
     r = attempts[0]
     if r.get("outcome") != "registered" or not r.get("credential_id") or not r.get("public_key"):
         raise PasskeyRefused("the one attempt did not register a key")
-    at = r.get("at")
-    if not isinstance(at, datetime) or abs(at - said_at) > tolerance:
+    return r
+
+
+def candidate_options(challenge: bytes, registration: Dict[str, Any]) -> Dict[str, Any]:
+    """navigator.credentials.get() options for the one logged registration."""
+    return {"challenge": _b64url(challenge), "rpId": RP_ID, "timeout": CEREMONY_TIMEOUT_MS,
+            "userVerification": "required",
+            "allowCredentials": [{"type": "public-key",
+                                  "id": str(registration["credential_id"])}]}
+
+
+def verify_candidate_signin(credential: Any, *, challenge: bytes,
+                            registration: Dict[str, Any]) -> None:
+    """The candidate sign-in: an assertion by the one logged registration, with user
+    verification, origin and rpId checked. It returns nothing because it grants
+    nothing; the caller only logs the result."""
+    if not registration_open():
+        raise PasskeyRefused("the registration window is closed")
+    p = _parts(credential)
+    if _b64url(p["raw_id"]) != registration.get("credential_id"):
+        raise PasskeyRefused("not the registered credential")
+    if not p["uv"]:
+        raise PasskeyRefused("user verification is required")
+    _library_verify(p["cred"], challenge, _unb64url(str(registration["public_key"])))
+
+
+def pin_source(source: str, pin: Dict[str, str]) -> str:
+    """This module's source with the three pin constants set, and nothing else
+    changed: the key, PIN_CONFIRMED_BY_TP = True, the window closed."""
+    if not all(_B64URL.match(str(pin.get(k) or "")) for k in ("credential_id", "public_key")):
+        raise PasskeyRefused("the logged key isn't plain base64url")
+    swaps = (
+        ("PINNED_CREDENTIAL: Optional[Dict[str, str]] = None",
+         "PINNED_CREDENTIAL: Optional[Dict[str, str]] = {"
+         f"\"credential_id\": \"{pin['credential_id']}\", "
+         f"\"public_key\": \"{pin['public_key']}\"}}"),
+        ("PIN_CONFIRMED_BY_TP = False", "PIN_CONFIRMED_BY_TP = True"),
+        ("REGISTRATION_WINDOW_OPEN = True", "REGISTRATION_WINDOW_OPEN = False"),
+    )
+    lines = source.split("\n")
+    for old, new in swaps:
+        hits = [i for i, ln in enumerate(lines) if ln == old]
+        if len(hits) != 1:
+            raise PasskeyRefused(f"expected exactly one line {old!r} to pin")
+        lines[hits[0]] = new
+    out = "\n".join(lines)
+    changed = [i for i, (a, b) in enumerate(zip(source.split("\n"), lines)) if a != b]
+    if len(changed) != 3 or len(lines) != len(source.split("\n")):
+        raise PasskeyRefused("the pin must change exactly the three pin lines")
+    return out
+
+
+def pin_candidate(registrations: List[Dict[str, Any]], said_at: datetime,
+                  tolerance: timedelta = timedelta(minutes=10),
+                  write_to: Optional[str] = None) -> Dict[str, str]:
+    """S2-A pin step. Pins only if exactly one registration attempt was logged in
+    the window, it happened at the time Michael says, and that credential then
+    signed in once as the candidate, also at that time. Anything else refuses:
+    nothing is pinned, the window is closed, and the process starts over.
+
+    With write_to (this module's file), writes the pin constants from the log into
+    it: only PINNED_CREDENTIAL, PIN_CONFIRMED_BY_TP and REGISTRATION_WINDOW_OPEN
+    change. Run it only when the TP holds Michael's word that it was him."""
+    r = the_one_registration(registrations)
+    at = _at(r.get("at"))
+    if at is None or abs(at - said_at) > tolerance:
         raise PasskeyRefused("the registration isn't at the time Michael says he registered")
-    return {"credential_id": r["credential_id"], "public_key": r["public_key"]}
+    ok = [c for c in registrations if c.get("outcome") == CANDIDATE_OK
+          and c.get("credential_id") == r["credential_id"]]
+    if len(ok) != 1:
+        raise PasskeyRefused(f"{len(ok)} successful candidate sign-ins were logged for the "
+                             "registered key; pin only after exactly one")
+    cat = _at(ok[0].get("at"))
+    if cat is None or cat < at or abs(cat - said_at) > tolerance:
+        raise PasskeyRefused("the candidate sign-in isn't right after the registration")
+    pin = {"credential_id": str(r["credential_id"]), "public_key": str(r["public_key"])}
+    if write_to:
+        with open(write_to, encoding="utf-8") as fh:
+            new = pin_source(fh.read(), pin)
+        with open(write_to, "w", encoding="utf-8") as fh:
+            fh.write(new)
+    return pin

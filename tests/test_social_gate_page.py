@@ -272,7 +272,14 @@ def test_one_registration_in_the_open_window_is_logged_and_can_be_pinned(client,
     log = get_db().registrations_all()
     assert len(log) == 1 and log[0]["user_agent"] == "iPhone Safari"
     assert log[0]["credential_id"] == H.b64url(soft.cred_id) and log[0]["at"] == H.NOW
-    pin = passkey.pin_candidate(log, said_at=H.later(minutes=3))
+    with pytest.raises(passkey.PasskeyRefused, match="candidate"):
+        passkey.pin_candidate(log, said_at=H.later(minutes=3))
+    # Section 11 ruling 1: one candidate sign-in against it, then it can be pinned.
+    c = client.post("/gate/register/candidate/options", headers=OK).json()
+    assert client.post("/gate/register/candidate/verify", headers=OK, json={
+        "nonce": c["nonce"], "credential": soft.assertion(_challenge(c["options"]))}
+    ).status_code == 200
+    pin = passkey.pin_candidate(get_db().registrations_all(), said_at=H.later(minutes=3))
     assert pin == {"credential_id": H.b64url(soft.cred_id), "public_key": r.json()["public_key"]}
 
 
