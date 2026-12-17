@@ -289,6 +289,10 @@ def record_for_zernio_body(body: Dict[str, Any], media: List[Dict[str, str]]
             continue
         if fp != li.fingerprint:
             continue
+        if not li.image_shas:     # ruling 3: no media, so no Iris record is needed
+            return {"iris_verdict": "not_required", "image_sha256": "",
+                    "packet_fingerprint": li.fingerprint, "post_id": li.item_id,
+                    "profile_id": profile}
         return {"iris_verdict": "pass" if li.iris_ok else (li.iris_problem or "missing"),
                 "image_sha256": li.image_shas[0] if li.image_shas else "",
                 "packet_fingerprint": li.fingerprint, "post_id": li.item_id,

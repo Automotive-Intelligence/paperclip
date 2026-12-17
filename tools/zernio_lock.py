@@ -271,6 +271,9 @@ def _build_create_body(body: Any) -> Dict[str, Any]:
     # S2-2: every image is fingerprinted from bytes this lock hashed itself, in this
     # run, when it uploaded them. A mediaItems URL it didn't upload is refused.
     from services import social_gate_fingerprint as F
+    if "mediaItems" in body and not body["mediaItems"]:
+        # Ruling 3: an imageless post carries no mediaItems at all.
+        raise ZernioLockRefused(op, "an imageless post carries no mediaItems (S2-2)")
     try:
         media = F.media_from_urls(body.get("mediaItems"), _run_upload_sha)
     except F.FingerprintError as e:
@@ -289,7 +292,8 @@ def _build_create_body(body: Any) -> Dict[str, Any]:
             body_wo_media, profile_id=str(record.get("profile_id") or ""), media=media))
     except F.FingerprintError as e:
         raise ZernioLockRefused(op, f"gate record incomplete (R5): {e}")
-    problems = gr.record_problems(record, expected_packet_fingerprint=expected)
+    problems = gr.record_problems(record, expected_packet_fingerprint=expected,
+                                  image_sha256s=[m["sha256"] for m in media])
     if problems:
         raise ZernioLockRefused(op, "gate record incomplete (R5): " + "; ".join(problems))
 

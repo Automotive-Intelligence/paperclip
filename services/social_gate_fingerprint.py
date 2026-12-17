@@ -16,6 +16,10 @@ the target (brand, platform, account, and for a reply the thread), and the slot
 as one UTC instant. Any change to any of these is a new fingerprint and voids
 every approval of the old one.
 
+An imageless item (a text-only post, every reply) carries "media": [] in its
+canonical JSON, explicitly: an empty list, never missing and never null (CTO
+ruling 3, section 11).
+
 Canonical means: sorted keys, UTF-8, no extra whitespace, and NO Unicode
 normalisation. This module is the one place that computes it. The engine, the
 lock, the release check, the approval page, the checker and the laptop pull all
@@ -277,7 +281,8 @@ def reply_item(*, brand: str, kind: str, platform: str, account_id: str, thread_
                    "comment_id": _text(comment_id, "comment_id"),
                    "in_reply_to": _text(in_reply_to, "in_reply_to", required=True)},
         "body": {"message": _text(message, "message", required=True),
-                 "inbound_text": _text(inbound_text, "inbound_text") or ""},
+                 "inbound_text": _text(inbound_text, "inbound_text") or "",
+                 "media": []},          # ruling 3: imageless is explicit, never missing
         "slot_utc": "",
     }
 

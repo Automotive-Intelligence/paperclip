@@ -16,7 +16,10 @@ THE RECORD FORMAT the lock checks for a Zernio create (R5):
 
     {
       "iris_verdict": "pass",                 # Iris's verdict, exactly "pass"
+                                              # ("not_required" only for a post
+                                              # with no media at all, ruling 3)
       "image_sha256": "<64 hex>",             # SHA-256 of the exact image bytes
+                                              # ("" only for a post with no media)
       "packet_fingerprint": "<64 hex>",       # the item's fingerprint
       "post_id": "<our item id>",             # ties packet, record and Zernio post
       "profile_id": "<Zernio profile>",       # the brand, part of the fingerprint
@@ -45,21 +48,34 @@ def sha256_hex(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def record_problems(record: Any, *, expected_packet_fingerprint: str) -> List[str]:
+def record_problems(record: Any, *, expected_packet_fingerprint: str,
+                    image_sha256s: Optional[List[str]] = None) -> List[str]:
     """Why a record is not complete. An empty list means complete. Unknown or
-    malformed input is never complete."""
+    malformed input is never complete.
+
+    image_sha256s is the media the caller is about to send, hashed from bytes it
+    holds. Left out, an image is required (step 1 behaviour). An empty list means
+    a post with NO media (ruling 3): then the record must name no image and Iris
+    is not required; any media at all and the Iris pass must name its bytes."""
     if not isinstance(record, dict):
         return ["no gate record"]
     problems: List[str] = []
-    for f in RECORD_FIELDS:
+    text_only = image_sha256s is not None and len(image_sha256s) == 0
+    fields = [f for f in RECORD_FIELDS if not (text_only and f == "image_sha256")]
+    for f in fields:
         if not record.get(f):
             problems.append(f"record missing {f}")
     verdict = record.get("iris_verdict")
-    if verdict is not None and verdict != "pass":
-        problems.append(f"iris verdict is {verdict!r}, not 'pass'")
+    allowed = ("not_required",) if text_only else ("pass",)
+    if verdict is not None and verdict not in allowed:
+        problems.append(f"iris verdict is {verdict!r}, not {allowed[0]!r}")
     img = str(record.get("image_sha256") or "")
+    if text_only and img:
+        problems.append("record names an image but the post carries no media")
     if img and not _HEX64.match(img):
         problems.append("image_sha256 is not a SHA-256 hex digest")
+    if image_sha256s and img and img != image_sha256s[0]:
+        problems.append("image_sha256 is not the image being sent")
     fp = str(record.get("packet_fingerprint") or "")
     if fp and not _HEX64.match(fp):
         problems.append("packet_fingerprint is not a SHA-256 hex digest")
