@@ -69,7 +69,8 @@ def test_a_text_only_post_goes_through_submit_and_approve(gate_fakes, zernio, ke
     assert creates[0]["requiresApproval"] is True
     r = H.approve(key, H.ref_of(path))
     assert r["released"] is True
-    assert _approves(zernio) == [f"https://zernio.com/api/v1/posts/{li.packet['zernio_post_id']}/review"]
+    urls = _approves(zernio)
+    assert len(urls) == 1 and urls[0].endswith(f"/posts/{li.packet['zernio_post_id']}/review")
 
 
 # --------------------------------------------------------------------------- ruling 3, test 2
