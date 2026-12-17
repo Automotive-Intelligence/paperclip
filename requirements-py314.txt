@@ -7,3 +7,4 @@ anthropic
 pytz
 apscheduler>=3.10.4
 stripe>=9,<15
+webauthn==3.0.1
