@@ -67,22 +67,39 @@ def _body(**over):
     return b
 
 
-def _complete_record_for(body):
-    fp = gr.packet_fingerprint(
-        words=body["content"],
-        first_comments=[p["platformSpecificData"]["firstComment"] for p in body["platforms"]
-                        if (p.get("platformSpecificData") or {}).get("firstComment")],
-        image_sha256s=[IMG], targets=body["platforms"])
+MEDIA_URL = "https://cdn.example.test/img.png"
+
+
+def _complete_record_for(body, media=None):
+    """Step 2 (gate change, called out in the PR): the record's fingerprint is the
+    one function in services/social_gate_fingerprint.py, over the body and the
+    SHA-256 of the media bytes the lock uploaded in this run."""
+    from services import social_gate_fingerprint as F
+    media = media if media is not None else [{"type": "image", "sha256": IMG}]
+    fp = F.fingerprint(F.zernio_item({k: v for k, v in body.items() if k != "mediaItems"},
+                                     profile_id="prof1", media=media))
     return {"iris_verdict": "pass", "image_sha256": IMG, "packet_fingerprint": fp,
-            "post_id": "post-1"}
+            "post_id": "post-1", "profile_id": "prof1"}
+
+
+@pytest.fixture(autouse=True)
+def _uploaded_in_this_run():
+    """Test-only: the bodies below carry MEDIA_URL, so this run's upload record
+    (S2-2) says the lock uploaded it, with bytes hashing to IMG. Production fills
+    this only from zernio_lock.upload_media, inside a gate run."""
+    prev = getattr(L._RUN, "uploads", None)
+    L._RUN.uploads = {MEDIA_URL: IMG}
+    yield
+    L._RUN.uploads = prev
 
 
 @pytest.fixture
 def with_record(monkeypatch):
-    """Test-only: pretend the step 2 record store holds a complete record for
-    whatever body is sent. Production has no such switch (find_record_for_post
-    always returns None in step 1)."""
-    monkeypatch.setattr(gr, "find_record_for_post", lambda body: _complete_record_for(body))
+    """Test-only: pretend the record store holds a complete record for whatever
+    body is sent. Production finds records only among packets paperclip read
+    from avo-telemetry (services/social_gate_store.record_for_zernio_body)."""
+    monkeypatch.setattr(gr, "find_record_for_post",
+                        lambda body, media: _complete_record_for(body, media))
 
 
 # --------------------------------------------------------------------------- test 2 (G2, SP1)
@@ -305,7 +322,9 @@ def test_requires_approval_is_set_after_merging_caller_fields(sent, with_record)
         assert not any(re.sub(r"[^a-z]", "", k.lower()) == "publishnow" for k in body)
 
 
-def test_step1_has_no_records_so_every_create_is_refused(sent):
+def test_no_packet_read_means_no_record_so_every_create_is_refused(sent):
+    """Step 2: a record exists only for a packet paperclip read itself. With none
+    read, every create is refused (was: step 1 has no records at all)."""
     with pytest.raises(L.ZernioLockRefused, match="no Iris gate record"):
         L.create_post(_body())
     assert sent == []
@@ -356,8 +375,8 @@ def test_publish_to_zernio_publish_now_is_refused_not_rewritten(sent, with_recor
     lambda r: r.pop("post_id"),
 ])
 def test_incomplete_record_is_refused(sent, monkeypatch, damage):
-    def lookup(body):
-        r = _complete_record_for(body)
+    def lookup(body, media):
+        r = _complete_record_for(body, media)
         damage(r)
         return r
     monkeypatch.setattr(gr, "find_record_for_post", lookup)
@@ -368,7 +387,7 @@ def test_incomplete_record_is_refused(sent, monkeypatch, damage):
 
 def test_record_for_other_words_does_not_cover_this_post(sent, monkeypatch):
     other = _complete_record_for(_body(content="Different words."))
-    monkeypatch.setattr(gr, "find_record_for_post", lambda body: other)
+    monkeypatch.setattr(gr, "find_record_for_post", lambda body, media: other)
     with pytest.raises(L.ZernioLockRefused, match="does not match"):
         L.create_post(_body())
     assert sent == []

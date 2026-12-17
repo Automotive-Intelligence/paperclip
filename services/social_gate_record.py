@@ -1,41 +1,40 @@
 """services/social_gate_record.py: the gate record every public post needs.
 
-Studio Social approval gate, step 1 (spec R5 and R6, agent-gateway
-team/next/cto-spec-studio-social-gate-step-1-2026-12-14.md).
+Studio Social approval gate, steps 1 and 2 (agent-gateway
+team/next/cto-spec-studio-social-gate-step-1-2026-12-14.md and
+team/next/cto-spec-studio-social-gate-step-2-2026-12-14.md).
 
 Nothing from paperclip becomes public, or ready for someone to post, unless its
 gate record is complete:
   1. an Iris pass that names the SHA-256 fingerprint of that exact image;
-  2. a fingerprint of the words, first comment, image and target together
-     (the packet fingerprint);
-  3. Michael's approval of that same fingerprint.
+  2. the item's fingerprint (services/social_gate_fingerprint.py);
+  3. Michael's approval of that same fingerprint, signed with his passkey on the
+     approval page (step 2, Variant A). Never in the Zernio dashboard: a dashboard
+     approval is pulled back by the checker.
 
-On the Zernio road, item 3 happens in the Zernio dashboard after the lock has
-created the post as pending_approval. On the export road (paste-ready packs in
-the outbox), item 3 must be on record here before any pack is written.
-
-THE RECORD FORMAT (defined in step 1; the engine writing records is step 2):
+THE RECORD FORMAT the lock checks for a Zernio create (R5):
 
     {
       "iris_verdict": "pass",                 # Iris's verdict, exactly "pass"
       "image_sha256": "<64 hex>",             # SHA-256 of the exact image bytes
-      "packet_fingerprint": "<64 hex>",       # packet_fingerprint(...) below
-      "post_id": "<our post id>",             # ties packet, record and Zernio post
+      "packet_fingerprint": "<64 hex>",       # the item's fingerprint
+      "post_id": "<our item id>",             # ties packet, record and Zernio post
+      "profile_id": "<Zernio profile>",       # the brand, part of the fingerprint
     }
 
-WHAT STEP 1 DOES: there is no record store yet. find_record_for_post and
-find_approval return None for everything, so every create is refused by the
-lock and every export pack is held. That fails closed. Step 2 replaces the two
-lookups with the real store (and verifies the uploaded image bytes against
-image_sha256). There is deliberately no argument, setting or env var here that
-makes a lookup succeed.
+STEP 2: the lookups below are real. They find a record only among packets
+paperclip itself read from avo-telemetry (services/social_gate_store.py), and only
+by the fingerprint worked out from what is about to be sent (S2-3). The
+fingerprint is the one function in services/social_gate_fingerprint.py. An
+approval counts only if its stored signature verifies again against the pinned
+key (services/social_gate_release.verified_approval_for). There is deliberately
+no argument, setting or env var here that makes a lookup succeed.
 """
 from __future__ import annotations
 
 import hashlib
-import json
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
 
 RECORD_FIELDS = ("iris_verdict", "image_sha256", "packet_fingerprint", "post_id")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -44,32 +43,6 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 def sha256_hex(raw: bytes) -> str:
     """Fingerprint of exact bytes (an image file, for example)."""
     return hashlib.sha256(raw).hexdigest()
-
-
-def _norm_targets(targets: Iterable[Any]) -> List[List[str]]:
-    out: List[List[str]] = []
-    for t in targets or []:
-        if isinstance(t, dict):
-            aid = t.get("accountId")
-            if isinstance(aid, dict):
-                aid = aid.get("_id")
-            out.append([str(t.get("platform") or ""), str(aid or "")])
-        else:
-            out.append([str(t), ""])
-    return sorted(out)
-
-
-def packet_fingerprint(*, words: str, first_comments: Iterable[str],
-                       image_sha256s: Iterable[str], targets: Iterable[Any]) -> str:
-    """SHA-256 over the words, first comment(s), image fingerprint(s) and target(s)
-    together, in a canonical form. Any change to any of them changes it."""
-    canonical = json.dumps({
-        "words": (words or "").strip(),
-        "first_comments": sorted((c or "").strip() for c in first_comments or []),
-        "image_sha256s": sorted((s or "").strip().lower() for s in image_sha256s or []),
-        "targets": _norm_targets(targets),
-    }, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def record_problems(record: Any, *, expected_packet_fingerprint: str) -> List[str]:
@@ -96,52 +69,47 @@ def record_problems(record: Any, *, expected_packet_fingerprint: str) -> List[st
 
 
 # --------------------------------------------------------------------------- lookups
-# Step 1: no store exists. Step 2 replaces these two functions. Neither takes or
-# reads anything that could make it say yes.
-
-def find_record_for_post(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The Iris record for a Zernio create body, or None. Step 1: always None."""
-    return None
-
-
-def find_approval(packet_fp: str) -> Optional[Dict[str, Any]]:
-    """Michael's approval of a packet fingerprint, or None. Step 1: always None.
-    How Michael approves an export item is a step 2 design question."""
-    return None
-
-
-def find_record_for_export_item(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The Iris record for one export-pack item, or None. Step 1: always None."""
-    return None
+def find_record_for_post(body: Dict[str, Any], media: List[Dict[str, str]]) -> Optional[Dict[str, Any]]:
+    """The Iris record for a Zernio create body, or None. media is [{type, sha256}]
+    worked out by the lock from bytes it uploaded itself in this run (S2-2)."""
+    from services import social_gate_store as store
+    return store.record_for_zernio_body(body, media)
 
 
 # --------------------------------------------------------------------------- export release
-def export_item_fingerprint(item: Dict[str, Any], image_sha256: str) -> str:
-    return packet_fingerprint(
-        words=item.get("text") or "",
-        first_comments=[item["first_comment"]] if item.get("first_comment") else [],
-        image_sha256s=[image_sha256] if image_sha256 else [],
-        targets=[{"platform": item.get("platform") or "", "accountId": ""}],
-    )
-
-
-def export_release_problems(items: List[Dict[str, Any]]) -> List[str]:
-    """Release check for an export pack (spec R6). The pack is released only if
-    EVERY item has a complete Iris record and Michael's approval of that same
-    fingerprint. Any problem means the pack is not written at all."""
+def export_release_problems(brand: str, items: List[Dict[str, Any]],
+                            images: Dict[str, bytes]) -> List[str]:
+    """Release check for an export pack (spec R6, step 2 section 4). The pack is
+    released only if EVERY item has an Iris pass naming the exact bytes about to be
+    written and a verified approval of that same fingerprint. Any problem means the
+    pack is not written at all (SP2)."""
+    from services import social_gate_fingerprint as F
+    from services import social_gate_release as release
+    from services import social_gate_store as store
     if not items:
         return ["pack has no items"]
     problems: List[str] = []
     for n, item in enumerate(items, 1):
         label = f"item {n} ({item.get('platform') or '?'})"
-        record = find_record_for_export_item(item)
-        if record is None:
-            problems.append(f"{label}: no Iris record")
+        name = item.get("image_file")
+        if name and name not in images:
+            problems.append(f"{label}: image {name} is not in the pack")
             continue
-        fp = export_item_fingerprint(item, str(record.get("image_sha256") or ""))
-        for p in record_problems(record, expected_packet_fingerprint=fp):
-            problems.append(f"{label}: {p}")
-        approval = find_approval(fp)
-        if not isinstance(approval, dict) or approval.get("packet_fingerprint") != fp:
+        shas = [F.sha256_hex(images[name])] if name else []
+        try:
+            fp = F.fingerprint(F.export_item(
+                brand=brand, platform=item.get("platform"), text=item.get("text"),
+                first_comment=item.get("first_comment"), image_sha256s=shas,
+                when=item.get("when")))
+        except F.FingerprintError as e:
+            problems.append(f"{label}: {e}")
+            continue
+        loaded = store.find_loaded(fp)
+        if loaded is None or loaded.road != "export":
+            problems.append(f"{label}: no packet for this exact item")
+            continue
+        if not loaded.iris_ok:
+            problems.append(f"{label}: {loaded.iris_problem}")
+        if release.verified_approval_for(fp) is None:
             problems.append(f"{label}: no approval from Michael of this fingerprint")
     return problems
