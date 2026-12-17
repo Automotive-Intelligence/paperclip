@@ -1,12 +1,15 @@
-"""Studio Social approval gate, step 1: the release lock for export packs
-(spec R6, test 4).
+"""Studio Social approval gate: the release lock for export packs (step 1 spec R6,
+test 4; step 2 spec section 4 and test 3).
 
 GATE TESTS. Any edit or deletion of a test in this file is a gate change: the PR
 calls it out, Security reviews it, and Michael gives the merge yes (spec G2).
 
-A pack with any item lacking a complete Iris record, or lacking Michael's
-approval of that fingerprint, is not written to the outbox at all. No GitHub
-call is made; nothing touches the network.
+Step 2 changed this file: the step 1 record lookups (find_record_for_export_item,
+find_approval) are gone. A pack is written only when EVERY item in it has a packet
+paperclip read itself, an Iris pass naming the exact image bytes about to be
+written, and an approval of that exact fingerprint whose stored signature
+verifies again against the pinned passkey. One gap and nothing is written. No
+GitHub call is made; nothing touches the network.
 """
 from __future__ import annotations
 
@@ -14,15 +17,13 @@ from unittest import mock
 
 import pytest
 
-from services import social_gate_record as gr
+from services import social_gate_release as R
+from services import social_gate_store as st
 from services import social_outbox as so
+from tests import social_gate_helpers as H
 
-IMG = "a" * 64
-
-
-def _items(n=3):
-    return [{"platform": p, "when": "2027-01-05 09:00 CT", "text": f"Post {i}.",
-             "image_file": f"p{i}.png"} for i, p in zip(range(n), ("facebook", "instagram", "linkedin", "x"))]
+PACK = "week-of-2027-01-04"
+PLATS = ("facebook", "instagram", "linkedin")
 
 
 @pytest.fixture
@@ -32,22 +33,43 @@ def writes(monkeypatch):
     monkeypatch.setattr(so, "_put", lambda path, raw, msg, tok: calls.append(path))
     monkeypatch.setattr(so.requests, "put", lambda *a, **k: calls.append(("put", a)))
     monkeypatch.setattr(so.requests, "get", lambda *a, **k: calls.append(("get", a)))
+    monkeypatch.setenv("SLIPSTREAM_GH_TOKEN", "tok-not-real")
     return calls
 
 
-def _complete_except(bad_index, items):
-    recs, fps = {}, set()
-    for i, it in enumerate(items):
-        fp = gr.export_item_fingerprint(it, IMG)
-        recs[it["text"]] = {"iris_verdict": "pass", "image_sha256": IMG,
-                            "packet_fingerprint": fp, "post_id": f"p{i}"}
-        if i != bad_index:
-            fps.add(fp)
-    return recs, fps
+@pytest.fixture
+def key(monkeypatch):
+    k = H.SoftKey()
+    k.pin(monkeypatch)
+    H.clock(monkeypatch)
+    return k
+
+
+def _write_pack(gate_fakes):
+    paths = [H.write_export(f"e{i}", text=f"Post {i}.", platform=p, png=H.PNG + bytes([i]))
+             for i, p in enumerate(PLATS)]
+    for p in paths:
+        H.iris_pass(gate_fakes, p)
+    return paths
+
+
+def _export_args(paths):
+    """Items and bytes for export(), read fresh from the packets, as release_pack does."""
+    items, images = [], {}
+    for p in paths:
+        li = st.load_item(p)
+        e = li.packet["export"]
+        name = li.packet["images"][0]["file"]
+        items.append({"platform": e["platform"], "text": e["text"], "when": e["when"],
+                      "first_comment": e.get("first_comment"), "image_file": name})
+        images[name] = li.images[name]
+    return items, images
 
 
 def test_step1_export_writes_nothing(writes):
-    r = so.export("worshipdigital", "Worship Digital", "week-of-2027-01-04", _items(),
+    items = [{"platform": "facebook", "when": "2027-01-05 09:00 CT", "text": "Post 0.",
+              "image_file": "p0.png"}]
+    r = so.export("worshipdigital", "Worship Digital", PACK, items,
                   "tok", images={"p0.png": b"\x89PNG"})
     assert r["released"] is False and r["held"] is True and r["ok"] is False
     assert r["files"] == [] and r["posts"] == 0
@@ -55,31 +77,46 @@ def test_step1_export_writes_nothing(writes):
 
 
 @pytest.mark.parametrize("bad", [0, 1, 2])
-@pytest.mark.parametrize("what", ["no_approval", "no_record", "iris_fail", "other_image"])
-def test_one_incomplete_item_holds_the_whole_pack(writes, monkeypatch, bad, what):
-    items = _items()
-    recs, fps = _complete_except(bad if what == "no_approval" else -1, items)
-    if what == "no_record":
-        recs.pop(items[bad]["text"])
-    elif what == "iris_fail":
-        recs[items[bad]["text"]]["iris_verdict"] = "fail"
+@pytest.mark.parametrize("what", ["no_approval", "no_packet", "iris_fail", "other_image",
+                                  "other_bytes"])
+def test_one_incomplete_item_holds_the_whole_pack(writes, gate_fakes, key, monkeypatch,
+                                                  bad, what):
+    paths = _write_pack(gate_fakes)
+    monkeypatch.setattr(R, "release_pack", lambda *a, **k: {"released": False})
+    for i, p in enumerate(paths):
+        if not (what == "no_approval" and i == bad):
+            H.approve(key, H.ref_of(p))
+    if what == "iris_fail":
+        H.iris_pass(gate_fakes, paths[bad], verdict="send_back")
     elif what == "other_image":
-        recs[items[bad]["text"]]["image_sha256"] = "b" * 64
-    monkeypatch.setattr(gr, "find_record_for_export_item", lambda it: recs.get(it["text"]))
-    monkeypatch.setattr(gr, "find_approval",
-                        lambda fp: {"packet_fingerprint": fp} if fp in fps else None)
-    r = so.export("worshipdigital", "Worship Digital", "week-of-2027-01-04", items, "tok")
+        H.iris_pass(gate_fakes, paths[bad], sha="b" * 64)
+    items, images = _export_args(paths)
+    if what == "no_packet":
+        items[bad]["text"] += " edited after approval"
+    elif what == "other_bytes":
+        images[items[bad]["image_file"]] = H.PNG + b"swapped"
+    r = so.export("wd", "Worship Digital", PACK, items, "tok", images=images)
+    assert r["released"] is False and r["held"] is True
+    assert writes == []
+
+
+def test_all_items_complete_is_the_only_way_a_pack_is_written(writes, gate_fakes, key):
+    paths = _write_pack(gate_fakes)
+    results = [H.approve(key, H.ref_of(p)) for p in paths]
+    assert [r["released"] for r in results] == [False, False, True]
+    assert any(p.endswith("/POSTS.md") for p in writes)
+    assert any(p.endswith("/MANIFEST.json") for p in writes)
+    assert {st.load_item(p).state for p in paths} == {"released"}
+
+
+def test_a_pack_with_no_pinned_key_is_never_written(writes, gate_fakes, monkeypatch):
+    """R9: with no key pinned no approval verifies, so no pack is written."""
+    from services import social_gate_passkey as passkey
+    monkeypatch.setattr(passkey, "PINNED_CREDENTIAL", None)
+    paths = _write_pack(gate_fakes)
+    items, images = _export_args(paths)
+    r = so.export("wd", "Worship Digital", PACK, items, "tok", images=images)
     assert r["released"] is False and writes == []
-
-
-def test_all_items_complete_is_the_only_way_a_pack_is_written(writes, monkeypatch):
-    items = _items()
-    recs, fps = _complete_except(-1, items)
-    monkeypatch.setattr(gr, "find_record_for_export_item", lambda it: recs.get(it["text"]))
-    monkeypatch.setattr(gr, "find_approval",
-                        lambda fp: {"packet_fingerprint": fp} if fp in fps else None)
-    r = so.export("worshipdigital", "Worship Digital", "week-of-2027-01-04", items, "tok")
-    assert r["released"] is True and any(p.endswith("/POSTS.md") for p in writes)
 
 
 def test_export_takes_no_release_argument():
@@ -88,7 +125,9 @@ def test_export_takes_no_release_argument():
         "brand_key", "brand_display", "label", "items", "token", "images"]
 
 
-def test_weekly_engine_export_brand_writes_nothing_and_reports_held(writes, monkeypatch):
+def test_weekly_engine_export_brand_writes_packets_only(writes, gate_fakes, monkeypatch):
+    """Step 2: the engine writes packets for Iris and Michael and nothing else. No
+    outbox file, no Zernio call, no upload."""
     from services import studio_social_engine as e
     cfg = {**e._load_cfg()["brands"]["worship_digital"], "brand_key": "worship_digital"}
     assert cfg["social_mode"] == "export"
@@ -98,9 +137,11 @@ def test_weekly_engine_export_brand_writes_nothing_and_reports_held(writes, monk
     with mock.patch.object(e, "run_social_load") as load, \
          mock.patch.object(e, "_upload_media") as up:
         r = e.schedule_brand(cfg, produced, "2027-01-04", [], [], "cid", commit=True)
-    assert r["held"] is True and not r.get("exported")
-    assert "not released" in r["reason"]
+    assert r["drafted"] == 2 and not r.get("exported")
     assert writes == []
+    assert all(p.startswith("studio_packets/worship_digital/2027-01-04/") for p in r["packets"])
+    assert {st.load_item(p).state for p in r["packets"]} == {"drafted"}
+    assert not any(w.startswith("social_outbox/") for w in gate_fakes.writes)
     load.assert_not_called()
     up.assert_not_called()
 

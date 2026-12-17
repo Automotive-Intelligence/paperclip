@@ -1,11 +1,15 @@
-"""Studio Social approval gate, step 1: replies send nothing (spec R11, test 9).
+"""Studio Social approval gate: replies send nothing unapproved (step 1 spec R11,
+test 9; step 2 section 2, reply road).
 
 GATE TESTS. Any edit or deletion of a test in this file is a gate change: the PR
 calls it out, Security reviews it, and Michael gives the merge yes (spec G2).
 
-A reply is public words under a brand, so it waits for Michael like a post. In
-step 1 no reply, comment or DM send leaves paperclip for any brand, whatever the
-env says. Every send goes to a fake transport; nothing touches the network.
+A reply is public words under a brand, so it waits for Michael like a post. No
+reply, comment or DM send leaves paperclip for any brand, whatever the env says.
+Step 2 changed two tests here: a Zernio DM or comment reply is now written as a
+DRAFT packet for the approval page (it still sends nothing), so the tests check
+the draft and that nothing was sent, instead of the old 403 send status. Every
+send goes to a fake transport; nothing touches the network.
 """
 from __future__ import annotations
 
@@ -32,16 +36,25 @@ class _Resp:
         return None
 
 
+_INBOX_ITEM = {"id": "new-1", "content": "Do you do Saturdays?",
+               "accountUsername": "automotiveintelligence",
+               "accountId": "acct-1", "platform": "instagram"}
+
+
+class _Calls(list):
+    """Recorded transport calls; `extra` adds fields to the inbox item served."""
+    extra: dict = {}
+
+
 @pytest.fixture
 def sent(monkeypatch):
-    calls = []
+    calls = _Calls()
+    calls.extra = {}
 
     def fake_send(method, url, **kw):
         calls.append((method, url, kw))
         if "/inbox/comments" in url or "/inbox/mentions" in url:
-            return _Resp({"data": [{"id": "new-1", "content": "Do you do Saturdays?",
-                                    "accountUsername": "automotiveintelligence",
-                                    "accountId": "acct-1", "platform": "instagram"}]})
+            return _Resp({"data": [dict(_INBOX_ITEM, **calls.extra)]})
         return _Resp({})
 
     monkeypatch.setattr(L, "_send", fake_send)
@@ -65,8 +78,9 @@ def _zpayload(text, conv_id, acct="69c8af386cb7b8cf4cabb001"):  # AvI instagram 
     "6a43fd0a9d9472faae32a6e6", "6a43fca79d9472faae32a2a0",   # AIPG
     "69c8ac0a6cb7b8cf4caba586", "69c8ac356cb7b8cf4caba743",   # WD
 ])
-def test_concierge_dm_reply_sends_nothing_even_when_live(sent, monkeypatch, acct):
+def test_concierge_dm_reply_sends_nothing_even_when_live(sent, gate_fakes, monkeypatch, acct):
     from services import concierge as c
+    from services import social_gate_store as st
     monkeypatch.setenv("CONCIERGE_LIVE", "1")
     monkeypatch.setattr(c, "LIVE", True)
     monkeypatch.setattr(c, "BRAND_HOLD", set())
@@ -76,11 +90,28 @@ def test_concierge_dm_reply_sends_nothing_even_when_live(sent, monkeypatch, acct
                  "wd": "Start here: worshipdigital.co"}
     brand = c.ZERNIO_ACCOUNT_BRANDS[acct]
     kw = {"avi": "DIAGNOSTIC", "aipg": "PLAYBOOK", "wd": "SAMPLE"}[brand]
+    payload = _zpayload(f"Send the {kw}", conv_id=f"conv-{acct}", acct=acct)
+    payload["message"]["id"] = f"msg-{acct}"
     with mock.patch.object(c, "_claude", return_value=reply_for[brand]):
-        receipt = c.handle_zernio(_zpayload(f"Send the {kw}", conv_id=f"conv-{acct}", acct=acct))
+        receipt = c.handle_zernio(payload)
     assert receipt["reply"] and receipt["hot"] is False      # it WOULD have replied
-    assert receipt["send_status"] == 403                     # the gate held it
+    assert "send_status" not in receipt                      # no send was even tried
+    assert receipt["draft"].startswith("drafted: ")          # a draft for Michael instead
+    packets = [p for p in gate_fakes.files if p.endswith(".json") and "/dm-" in p]
+    assert len(packets) == 1 and st.load_item(packets[0]).state == "drafted"
     assert sent == []                                        # nothing left paperclip
+
+
+def test_concierge_dm_with_no_message_id_drafts_nothing_and_sends_nothing(sent, gate_fakes,
+                                                                         monkeypatch):
+    from services import concierge as c
+    monkeypatch.setattr(c, "LIVE", True)
+    monkeypatch.setattr(c, "BRAND_HOLD", set())
+    c._SEEN.clear()
+    with mock.patch.object(c, "_claude", return_value="Book here: automotiveintelligence.io"):
+        receipt = c.handle_zernio(_zpayload("Send the DIAGNOSTIC", conv_id="conv-x"))
+    assert receipt["draft"].startswith("not drafted")
+    assert gate_fakes.writes == [] and sent == []
 
 
 def test_concierge_send_helper_itself_is_refused(sent):
@@ -99,15 +130,27 @@ def test_comment_and_mention_replies_send_nothing_even_when_verified(sent, monke
     assert sent == []
 
 
-def test_sonar_auto_reply_path_sends_nothing_with_its_own_check_passing(sent, monkeypatch):
+@pytest.mark.parametrize("has_ids", [True, False])
+def test_sonar_auto_reply_path_sends_nothing_with_its_own_check_passing(sent, gate_fakes,
+                                                                       monkeypatch, has_ids):
+    """Step 2: an 'auto' comment reply becomes a draft packet for the approval page
+    when Zernio's record carries the post and comment ids, and an escalation to a
+    human when it doesn't. Either way it only reads."""
     from services import sonar_classifier, sonar_inbox as SI
+    if has_ids:
+        sent.extra = {"postId": "post-9", "commentId": "cmt-9"}
     monkeypatch.setattr(sonar_classifier, "_AUTO_SEND_WIRED", True)
     monkeypatch.setattr(SI, "handled_ids", lambda: {"seed"})
     monkeypatch.setattr(SI, "_mark_handled", lambda item: None)
     monkeypatch.setattr(SI, "_classify", lambda item: {"tier": "auto", "draft": "Yes, Saturdays too."})
     with mock.patch("services.brief_items.add", return_value=True):
         receipt = SI._run_sweep(commit=True)
-    assert receipt["auto"] >= 1
+    if has_ids:
+        assert receipt["auto"] >= 1
+        assert any("/comment-post-9-cmt-9.json" in p for p in gate_fakes.writes)
+    else:
+        assert receipt["auto"] == 0 and receipt["escalations"] >= 1
+        assert gate_fakes.writes == []
     assert sent and _writes(sent) == []                       # it read, and only read
 
 

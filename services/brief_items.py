@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS brief_items (
 );
 """
 
-KINDS = ("sonar", "postal", "portal", "lead", "failure")
+KINDS = ("sonar", "postal", "portal", "lead", "failure", "gate")
 
 
 def _ensure() -> None:

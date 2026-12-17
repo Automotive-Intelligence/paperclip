@@ -45,14 +45,15 @@ def test_dry_run_produces_gated_scheduled_batch():
 def test_commit_stages_deliverable_folder():
     commit_spy = mock.MagicMock()
     with ExitStack() as s:
-        _patch(s, load=lambda jobs, commit=False: {"ok": True, "counts": {"scheduled": len(jobs)},
-               "results": [{"brand": j["brand"], "platform": j["platform"],
-                            "action": "scheduled"} for j in jobs]})
+        # Approval gate step 2: the engine calls the loader read-only and writes a
+        # packet per item for Iris and Michael; nothing is scheduled from here.
+        _patch(s)
         s.enter_context(mock.patch.object(E, "week_already_published", lambda wk, tok: False))
         s.enter_context(mock.patch.object(E, "_next_deliverable_number", lambda tok: 143))
         s.enter_context(mock.patch.object(E, "_commit_files_to_main", commit_spy))
         r = E.run_week(brands=["automotive_intelligence"], commit=True, token="tok")
     assert r["ok"] is True and r["staged"] is True
+    assert r["brands"]["automotive_intelligence"]["counts"] == {"drafted": 4}
     commit_spy.assert_called_once()
     files = commit_spy.call_args.args[0]
     assert any("143_studio_weekly_" in path for path in files)
@@ -70,9 +71,9 @@ def test_idempotency_refuses_double_publish():
 def test_force_bypasses_idempotency():
     commit_spy = mock.MagicMock()
     with ExitStack() as s:
-        _patch(s, load=lambda jobs, commit=False: {"ok": True, "counts": {"scheduled": len(jobs)},
-               "results": [{"brand": j["brand"], "platform": j["platform"],
-                            "action": "scheduled"} for j in jobs]})
+        # Approval gate step 2: the engine calls the loader read-only and writes a
+        # packet per item for Iris and Michael; nothing is scheduled from here.
+        _patch(s)
         # Week IS already published, but force=True must proceed anyway (re-run to
         # un-dark a brand after a fix), not skip.
         s.enter_context(mock.patch.object(E, "week_already_published", lambda wk, tok: True))

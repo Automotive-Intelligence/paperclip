@@ -85,11 +85,16 @@ def _brand_blocks():
 
 @pytest.mark.parametrize("bkey", sorted(_brand_blocks()))
 @pytest.mark.parametrize("enabled", [True, False])
-def test_every_brand_config_yields_no_post_and_no_release(sent, monkeypatch, bkey, enabled):
+def test_every_brand_config_yields_no_post_and_no_release(sent, monkeypatch, bkey, enabled,
+                                                         gate_fakes):
     """Test 1 + R10: every brand block in config/studio_social_brands.yaml, plus
     blocks with approval: optional, gate switches and social_mode: export, run
     through the real schedule path with commit=True. enabled only decides
-    drafting; it never changes the gate (G7)."""
+    drafting; it never changes the gate (G7).
+
+    Step 2 (gate change, called out in the PR): the commit path now writes
+    approval-gate PACKETS in `drafted` and nothing else. Still no post, no upload,
+    no release, no outbox write."""
     from services import social_outbox as so
     from services import studio_social_engine as e
     writes = []
@@ -108,11 +113,17 @@ def test_every_brand_config_yields_no_post_and_no_release(sent, monkeypatch, bke
                 "dropped": [], "stamps": []}
     r = e.schedule_brand(cfg, produced, WEEK, profiles, accts, "cid", commit=True)
 
-    assert r["held"] is True, r
+    assert r["held"] is True or r.get("drafted"), r
     assert not r.get("exported")
     assert not any(x.get("action") == "scheduled" for x in r.get("scheduled", []))
     assert _post_creates(sent) == []
+    assert [c for c in sent if c[0] != "GET"] == []          # not even an upload
     assert writes == []
+    packets = [p for p in gate_fakes.files if p.startswith("studio_packets/")
+               and p.endswith(".json") and not p.endswith((".iris.json", ".iris-request.json"))]
+    assert len(packets) == (r.get("drafted") or 0)
+    for p in packets:
+        assert json.loads(gate_fakes.files[p])["state"] == "drafted"
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -305,10 +316,12 @@ def test_no_env_var_found_in_the_code_opens_the_lock_or_releases_a_pack(tmp_path
 
 @pytest.mark.parametrize("bkey", ["automotive_intelligence", "ai_phone_guy",
                                   "synthetic_approval_optional", "synthetic_gate_off"])
-def test_zernio_brands_really_reach_the_lock_and_are_held_there(sent, monkeypatch, bkey):
+def test_zernio_brands_really_reach_the_lock_and_are_held_there(sent, monkeypatch, bkey,
+                                                               gate_fakes):
     """Guards test 1 against passing for the wrong reason: these brands get as
-    far as the lock (real accounts, real stagger slots), and the lock holds them
-    for want of a gate record."""
+    far as a drafted packet (real accounts, real stagger slots), and the lock
+    holds the packet's own body for want of an Iris pass (step 2: a packet in
+    `drafted` has no Iris verdict yet)."""
     from services import studio_social_engine as e
     cfg = {**_brand_blocks()[bkey], "brand_key": bkey, "enabled": True}
     plats = cfg["platforms"]
@@ -318,7 +331,15 @@ def test_zernio_brands_really_reach_the_lock_and_are_held_there(sent, monkeypatc
     produced = {"kept": [{"key": "p1", "platforms": {p: "Plain words." for p in plats}}],
                 "media_bytes": {"p1": b"\x89PNG"}, "dropped": [], "stamps": []}
     r = e.schedule_brand(cfg, produced, WEEK, profiles, accts, "cid", commit=True)
-    actions = [x.get("action") for x in r["scheduled"]]
-    assert actions and set(actions) == {"held_by_gate"}, r
-    assert "no Iris gate record" in r["reason"]
+    assert r.get("drafted") == len(plats), r
+    assert _post_creates(sent) == []
+    from services import social_gate_store as st
+    for path in r["packets"]:
+        li = st.load_item(path)
+        assert li.iris_ok is False and li.state == "drafted"
+        with L.gate_run():
+            url = L.upload_media(li.images[li.packet["images"][0]["file"]], "x.png")
+            with pytest.raises(L.ZernioLockRefused, match="R5"):
+                L.create_post({**li.packet["zernio"]["body"],
+                               "mediaItems": [{"url": url, "type": "image"}]})
     assert _post_creates(sent) == []

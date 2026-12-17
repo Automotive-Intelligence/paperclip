@@ -351,6 +351,49 @@ class PostJob:
     platform_specific_data: Optional[dict] = None  # e.g. googlebusiness callToAction
 
 
+def final_content(job: "PostJob", brand: str, i: int) -> str:
+    """The words exactly as they will be sent: links tagged, or stripped on no-tap
+    platforms. The approval gate fingerprints THESE words (F7: no tracking tag is
+    added after the packet is written)."""
+    if job.platform in NO_TAP_PLATFORMS:
+        # IG/TikTok captions cannot carry a tappable link; strip instead of
+        # tag. The registry row still records utm_campaign, so the
+        # scoreboard join keeps working at bio-link granularity.
+        return strip_links_for_no_tap(job.content)
+    return tag_links(job.content, job.platform, brand, job.content_id,
+                     job.entry_point, str(i))
+
+
+def final_platform_data(job: "PostJob", brand: str, i: int) -> Optional[dict]:
+    """platformSpecificData exactly as it will be sent. GBP (and friends): the
+    callToAction button is the post's only tappable surface, so its URL is
+    UTM-tagged like a content link; so are links in the first comment."""
+    psd = job.platform_specific_data
+    if psd and isinstance(psd.get("callToAction"), dict) and psd["callToAction"].get("url"):
+        psd = json.loads(json.dumps(psd))
+        psd["callToAction"]["url"] = add_utm(
+            psd["callToAction"]["url"], job.platform, brand,
+            job.content_id, job.entry_point, str(i))
+    if psd and isinstance(psd.get("firstComment"), str) and psd["firstComment"]:
+        psd = json.loads(json.dumps(psd))
+        psd["firstComment"] = tag_links(psd["firstComment"], job.platform, brand,
+                                        job.content_id, job.entry_point, str(i))
+    return psd or None
+
+
+def final_zernio_body(job: "PostJob", i: int) -> Dict[str, Any]:
+    """The Zernio create body for one job (index i in its batch), exactly as the
+    lock will send it, minus mediaItems (the gate adds those from the bytes it
+    uploads). This is what the engine writes into the item's packet."""
+    brand = canonical_brand(job.brand)
+    platform: Dict[str, Any] = {"platform": job.platform, "accountId": job.account_id}
+    psd = final_platform_data(job, brand, i)
+    if psd:
+        platform["platformSpecificData"] = psd
+    return {"content": final_content(job, brand, i).strip(), "platforms": [platform],
+            "scheduledFor": job.scheduled_for, "timezone": job.tz}
+
+
 def _real_rails() -> Dict[str, Any]:
     """Late imports so tests never touch the network or need API keys. Every
     Zernio call goes through the approval gate's lock (tools/zernio_lock.py)."""
@@ -392,14 +435,7 @@ def load_jobs(jobs: List["PostJob"], commit: bool = False, allow_stack: bool = F
             results.append({"job": job, "action": "blocked", "detail": str(e)})
             continue
 
-        if job.platform in NO_TAP_PLATFORMS:
-            # IG/TikTok captions cannot carry a tappable link; strip instead of
-            # tag. The registry row below still records utm_campaign, so the
-            # scoreboard join keeps working at bio-link granularity.
-            content = strip_links_for_no_tap(job.content)
-        else:
-            content = tag_links(job.content, job.platform, brand, job.content_id,
-                                job.entry_point, str(i))
+        content = final_content(job, brand, i)
         tlen = tweet_length(content)
         if job.platform == "twitter" and tlen > 280:
             results.append({"job": job, "action": "too_long",
@@ -463,16 +499,7 @@ def load_jobs(jobs: List["PostJob"], commit: bool = False, allow_stack: bool = F
             # GBP (and friends): the callToAction button is the post's only
             # tappable surface, so UTM-tag its URL exactly like a content link
             # would be — the registry row's utm_campaign join depends on it.
-            psd = job.platform_specific_data
-            if psd and isinstance(psd.get("callToAction"), dict) and psd["callToAction"].get("url"):
-                psd = json.loads(json.dumps(psd))
-                psd["callToAction"]["url"] = add_utm(
-                    psd["callToAction"]["url"], job.platform, brand,
-                    job.content_id, job.entry_point, str(i))
-            if psd and isinstance(psd.get("firstComment"), str) and psd["firstComment"]:
-                psd = json.loads(json.dumps(psd))
-                psd["firstComment"] = tag_links(psd["firstComment"], job.platform, brand,
-                                                job.content_id, job.entry_point, str(i))
+            psd = final_platform_data(job, brand, i)
             extra = {"platform_specific_data": psd} if psd else {}
             from tools.zernio_lock import ZernioLockRefused
             try:

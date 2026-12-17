@@ -9,7 +9,7 @@ code-level (not prompt-only). On the keyword-matched reply path the bot must:
 When in doubt: suppress + hand off. A false human-handoff is safe; a wrong
 number to a customer is not.
 
-The LLM (_claude) and every transport (_send / _handoff / _zernio_send) are
+The LLM (_claude) and every transport (_send / _handoff / _draft_reply_packet) are
 mocked, so these tests are hermetic (no network, no env).
 """
 from unittest import mock
@@ -118,18 +118,20 @@ def test_benign_minute_count_still_sends(live):
 
 
 # --- second transport (Zernio) gets the same numeric guard ---
+# Approval gate step 2: a Zernio reply is drafted for Michael (_draft_reply_packet),
+# never sent from here, so the "would reply" seam is the draft writer.
 def test_zernio_number_is_suppressed(live):
     with mock.patch.object(c, "_claude", return_value="Only $49/mo."), \
-         mock.patch.object(c, "_zernio_send") as zsend:
+         mock.patch.object(c, "_draft_reply_packet") as zsend:
         receipt = c.handle_zernio(_zpayload("Tell me about the DIAGNOSTIC"))
     zsend.assert_not_called()
     assert receipt["hot"] is True
 
 
-def test_zernio_clean_reply_sends(live):
+def test_zernio_clean_reply_is_drafted_for_approval(live):
     reply = "Here is the link: automotiveintelligence.io/diagnostic-call"
     with mock.patch.object(c, "_claude", return_value=reply), \
-         mock.patch.object(c, "_zernio_send") as zsend:
+         mock.patch.object(c, "_draft_reply_packet") as zsend:
         c.handle_zernio(_zpayload("Tell me about the DIAGNOSTIC"))
     zsend.assert_called_once()
 
@@ -142,7 +144,7 @@ def test_zernio_duplicate_message_id_replies_once(live):
     p = _zpayload("Tell me about the DIAGNOSTIC", conv_id="conv-dup-id")
     p["message"]["id"] = "msg-123"
     with mock.patch.object(c, "_claude", return_value=reply), \
-         mock.patch.object(c, "_zernio_send") as zsend:
+         mock.patch.object(c, "_draft_reply_packet") as zsend:
         first = c.handle_zernio(p)
         second = c.handle_zernio(p)
     zsend.assert_called_once()
@@ -154,7 +156,7 @@ def test_zernio_same_text_same_conversation_in_window_replies_once(live):
     c._SEEN.clear()
     reply = "Here is the link: automotiveintelligence.io/diagnostic-call"
     with mock.patch.object(c, "_claude", return_value=reply), \
-         mock.patch.object(c, "_zernio_send") as zsend:
+         mock.patch.object(c, "_draft_reply_packet") as zsend:
         c.handle_zernio(_zpayload("DIAGNOSTIC", conv_id="conv-dup-text"))
         c.handle_zernio(_zpayload("diagnostic", conv_id="conv-dup-text"))
         c.handle_zernio(_zpayload("DIAGNOSTIC", conv_id="conv-other"))
@@ -168,7 +170,7 @@ def test_zernio_dedupe_window_expires(live, monkeypatch):
     clock = iter([0.0, 10.0])
     monkeypatch.setattr(c.time, "monotonic", lambda: next(clock))
     with mock.patch.object(c, "_claude", return_value=reply), \
-         mock.patch.object(c, "_zernio_send") as zsend:
+         mock.patch.object(c, "_draft_reply_packet") as zsend:
         c.handle_zernio(_zpayload("DIAGNOSTIC", conv_id="conv-exp"))
         c.handle_zernio(_zpayload("DIAGNOSTIC", conv_id="conv-exp"))
     assert zsend.call_count == 2

@@ -218,5 +218,40 @@ def handle_zernio(payload: dict) -> dict:
                "in": text[:120], "reply": (reply or "")[:200]}
     logging.info("[concierge] %s", json.dumps(receipt))
     if LIVE and reply and not hot and conv_id and (brand not in BRAND_HOLD):
-        receipt["send_status"] = _zernio_send(conv_id, reply, acct)
+        # APPROVAL GATE, step 2: the reply is a DRAFT for Michael, never a send. It
+        # goes out only after he approves it on the approval page, and only if no
+        # new message came in on the thread since (social_gate_release).
+        receipt["draft"] = _draft_reply_packet(brand, msg, conv_id, acct, text, reply)
     return receipt
+
+
+def _draft_reply_packet(brand, msg: dict, conv_id, acct: str, text: str, reply: str) -> str:
+    """Write the DM reply draft as an approval-gate packet and run the DM text
+    rules at once (TP ruling 6: the fast path). Returns a short status."""
+    from datetime import datetime, timezone
+    from services import social_gate_push as push
+    from services.social_gate_store import week_of, write_packet
+    mid = msg.get("id") or msg.get("_id") or msg.get("messageId")
+    if not mid:
+        logging.warning("[concierge] no message id; reply draft not written conv=%s", conv_id)
+        return "not drafted: no message id"
+    safe = lambda v: re.sub(r"[^A-Za-z0-9_-]", "-", str(v or ""))[:60]  # noqa: E731
+    now = datetime.now(timezone.utc)
+    try:
+        path = write_packet({
+            "item_id": f"dm-{safe(conv_id)}-{safe(mid)}", "road": "reply",
+            "brand": safe(brand) or "unknown", "brand_display": str(brand or ""),
+            "week": week_of(now.date()),
+            "reply": {"kind": "dm", "platform": str(msg.get("platform") or ""),
+                      "account_id": acct, "thread_id": str(conv_id), "in_reply_to": str(mid),
+                      "inbound_text": text, "message": reply,
+                      "created_at": now.isoformat(timespec="seconds")}})
+    except Exception as e:
+        logging.error("[concierge] reply draft NOT written conv=%s: %s", conv_id, type(e).__name__)
+        return "not drafted: write failed"
+    try:
+        push.maybe_push(now, 1)
+    except Exception as e:
+        logging.warning("[concierge] DM push check failed: %s", type(e).__name__)
+    logging.info("[concierge] reply drafted for approval conv=%s", conv_id)
+    return "drafted: " + path.rsplit("/", 1)[-1]
