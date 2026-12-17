@@ -11,6 +11,11 @@ calls it out, Security reviews it, and Michael gives the merge yes (spec G2).
      logged, and it voids the pin.
   3. pin_candidate() writes the pin constants from the log; the pin commit changes
      only those constants, PIN_CONFIRMED_BY_TP and the window close.
+  Q1 (Security, 2026-12-16). A registration that fails verification while no key
+     is registered is verify_failed: not an attempt, filed, at most 3. The 4th
+     closes the window at run time; reopening takes a new window id in code. Any
+     attempt after a registration still voids, and so does a candidate sign-in on
+     any other credential id.
 """
 from __future__ import annotations
 
@@ -270,3 +275,120 @@ def test_the_shipped_file_is_unpinned_and_pinnable_in_exactly_three_lines():
     out = passkey.pin_source(src, {"credential_id": "A" * 22, "public_key": "B" * 100})
     diff = [i for i, (a, b) in enumerate(zip(src.split("\n"), out.split("\n"))) if a != b]
     assert len(diff) == 3 and len(src.split("\n")) == len(out.split("\n"))
+
+
+# --------------------------------------------------------------------------- Q1
+def _bad_register(client, soft):
+    """A registration ceremony whose response doesn't verify (wrong challenge)."""
+    o = client.post("/gate/register/options", headers=OK)
+    assert o.status_code == 200, o.text
+    o = o.json()
+    return client.post("/gate/register/verify", headers=OK, json={
+        "nonce": o["nonce"], "credential": soft.registration(b"not-the-challenge" * 2)})
+
+
+def test_one_failed_verification_then_a_good_registration_pins(client, gate_fakes, brief,
+                                                               tmp_path):
+    soft = H.SoftKey()
+    r = _bad_register(client, soft)
+    assert r.status_code == 403 and r.json()["window_closed"] is False
+    assert _log()[-1]["outcome"] == passkey.VERIFY_FAILED
+    assert any("failed verification (1 of 3" in t for t in brief)
+    assert _register(client, soft).status_code == 200
+    assert _candidate(client, soft).status_code == 200
+    target = tmp_path / "p.py"
+    shutil.copy(PASSKEY_FILE, target)
+    pin = passkey.pin_candidate(_log(), said_at=H.NOW, write_to=str(target))
+    assert pin["credential_id"] == H.b64url(soft.cred_id)
+    assert [x["outcome"] for x in _log()] == [passkey.VERIFY_FAILED, "registered",
+                                              passkey.CANDIDATE_OK]
+
+
+def test_three_failures_keep_the_window_open_and_the_fourth_closes_it(client, gate_fakes,
+                                                                      brief):
+    soft = H.SoftKey()
+    for n in (1, 2, 3):
+        r = _bad_register(client, soft)
+        assert r.status_code == 403 and r.json()["window_closed"] is False, n
+        assert client.get("/gate/register").status_code == 200
+    r = _bad_register(client, soft)
+    assert r.status_code == 403 and r.json()["window_closed"] is True
+    assert any("4 of 3" in t and "window is now closed" in t for t in brief)
+    # Closed at run time: every registration route is a 404, register.js included.
+    assert client.get("/gate/register").status_code == 404
+    assert client.get("/gate/register.js").status_code == 404
+    for p in ("/gate/register/options", "/gate/register/verify",
+              "/gate/register/candidate/options", "/gate/register/candidate/verify"):
+        assert client.post(p, headers=OK, json={}).status_code == 404, p
+    with pytest.raises(passkey.PasskeyRefused, match="window closed"):
+        passkey.pin_candidate(_log(), said_at=H.NOW)
+
+
+def test_reopening_takes_a_new_window_id_in_code(client, gate_fakes, monkeypatch, tmp_path):
+    soft = H.SoftKey()
+    for _ in range(4):
+        _bad_register(client, soft)
+    assert client.get("/gate/register").status_code == 404
+    first_window = passkey.REGISTRATION_WINDOW_ID
+    monkeypatch.setattr(passkey, "REGISTRATION_WINDOW_ID", "2027-01-05-w2")
+    assert client.get("/gate/register").status_code == 200
+    assert _register(client, soft).status_code == 200
+    assert _candidate(client, soft).status_code == 200
+    target = tmp_path / "p.py"
+    shutil.copy(PASSKEY_FILE, target)
+    assert passkey.pin_candidate(_log(), said_at=H.NOW,
+                                 write_to=str(target))["credential_id"] == H.b64url(soft.cred_id)
+    assert [r["window_id"] for r in _log()] == [first_window] * 4 + ["2027-01-05-w2"] * 2
+
+
+def test_a_failure_after_a_registration_is_not_verify_failed_it_voids(client, gate_fakes):
+    """Once a key is registered, any registration attempt, even one that would
+    fail verification, is refused and voids the pin."""
+    soft = H.SoftKey()
+    assert _register(client, soft).status_code == 200
+    assert _candidate(client, soft).status_code == 200
+    r = client.post("/gate/register/verify", headers=OK, json={"nonce": "x", "credential": {}})
+    assert r.status_code == 403
+    assert _log()[-1]["outcome"] == "refused"
+    with pytest.raises(passkey.PasskeyRefused, match="2 registration attempts"):
+        passkey.pin_candidate(_log(), said_at=H.NOW)
+
+
+@pytest.mark.parametrize("route", ["/gate/register/options", "/gate/register/verify"])
+def test_any_registration_route_after_a_registration_voids(client, gate_fakes, route):
+    soft = H.SoftKey()
+    assert _register(client, soft).status_code == 200
+    assert _candidate(client, soft).status_code == 200
+    assert client.post(route, headers=OK, json={}).status_code == 403
+    with pytest.raises(passkey.PasskeyRefused, match="2 registration attempts"):
+        passkey.pin_candidate(_log(), said_at=H.NOW)
+
+
+def test_a_candidate_sign_in_on_another_credential_voids(client, gate_fakes, brief):
+    soft = H.SoftKey()
+    assert _register(client, soft).status_code == 200
+    o = client.post("/gate/register/candidate/options", headers=OK).json()
+    other = H.SoftKey()                                     # a different credential id
+    r = client.post("/gate/register/candidate/verify", headers=OK, json={
+        "nonce": o["nonce"], "credential": other.assertion(_challenge(o["options"]))})
+    assert r.status_code == 403 and r.json()["pin_void"] is True
+    assert _log()[-1]["outcome"] == passkey.CANDIDATE_OTHER
+    assert any("credential other than the registered one" in t for t in brief)
+    # A good candidate sign-in afterwards doesn't rescue it: the pin is void.
+    o = client.post("/gate/register/candidate/options", headers=OK)
+    assert o.status_code == 409
+    with pytest.raises(passkey.PasskeyRefused, match="2 registration attempts"):
+        passkey.pin_candidate(_log(), said_at=H.NOW)
+
+
+def test_verify_failed_rows_are_not_attempts_and_old_windows_count_for_nothing():
+    reg = {"outcome": "registered", "credential_id": "AAAA", "public_key": "BBBB",
+           "window_id": passkey.REGISTRATION_WINDOW_ID, "at": H.NOW}
+    fails = [{"outcome": passkey.VERIFY_FAILED, "window_id": passkey.REGISTRATION_WINDOW_ID}
+             for _ in range(3)]
+    assert passkey.the_one_registration(fails + [reg]) == reg
+    old = [dict(reg, window_id="old-window", credential_id="CCCC"),
+           {"outcome": "refused", "window_id": "old-window"}]
+    assert passkey.the_one_registration(old + [reg]) == reg
+    with pytest.raises(passkey.PasskeyRefused, match="window closed"):
+        passkey.the_one_registration(fails + fails[:1] + [reg])

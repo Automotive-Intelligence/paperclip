@@ -58,6 +58,11 @@ PIN_CONFIRMED_BY_TP = False
 
 # S2-A: the one-time registration window. Open in code until a key is pinned.
 REGISTRATION_WINDOW_OPEN = True
+# Q1: which window the log rows belong to. Only this window's rows count. After
+# the window closes at run time (MAX_VERIFY_FAILURES), reopening takes a code
+# change to a NEW id; old rows then count for nothing.
+REGISTRATION_WINDOW_ID = "2026-12-17-w1"
+MAX_VERIFY_FAILURES = 3          # Q1: the 4th failed verification closes the window
 
 # R9: every condition must hold for an approval to count. Add, never remove.
 APPROVER_CONDITIONS: Tuple[Callable[[], bool], ...] = ()
@@ -249,8 +254,30 @@ def verify_registration(credential: Any, *, challenge: bytes) -> Dict[str, Any]:
             "public_key": _b64url(v.credential_public_key), "sign_count": int(v.sign_count)}
 
 
-REGISTRATION_OUTCOMES = ("registered", "refused")
+# Outcomes in the registration log, this window only:
+#   registered          the one registration.
+#   refused             any attempt once a key is registered: voids the pin.
+#   verify_failed       a registration that failed verification while none was
+#                       registered: not an attempt, a Brief line, at most 3; the
+#                       4th closes the window at run time (Q1).
+#   candidate_other     a candidate sign-in on any other credential id: voids.
+#   candidate_signin_ok / candidate_signin_refused   the candidate sign-in.
+REGISTRATION_OUTCOMES = ("registered", "refused", "candidate_other")
+VERIFY_FAILED = "verify_failed"
 CANDIDATE_OK, CANDIDATE_REFUSED = "candidate_signin_ok", "candidate_signin_refused"
+CANDIDATE_OTHER = "candidate_other"
+
+
+def this_window(registrations: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The log rows of the current window only (Q1)."""
+    return [r for r in registrations if r.get("window_id") == REGISTRATION_WINDOW_ID]
+
+
+def window_spent(registrations: List[Dict[str, Any]]) -> bool:
+    """Q1: more than MAX_VERIFY_FAILURES failed verifications close the window at
+    run time, until a code change opens a new window id."""
+    return sum(1 for r in this_window(registrations)
+               if r.get("outcome") == VERIFY_FAILED) > MAX_VERIFY_FAILURES
 _B64URL = re.compile(r"^[A-Za-z0-9_-]{16,2048}$")
 
 
@@ -264,9 +291,16 @@ def _at(value: Any) -> Optional[datetime]:
 
 
 def the_one_registration(registrations: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """The window's single registration. Any other attempt in the log (a second
-    registration, a refused one) voids it: the process starts over."""
-    attempts = [r for r in registrations if r.get("outcome") in REGISTRATION_OUTCOMES]
+    """The window's single registration. Any other attempt in this window's log (a
+    second registration, a refused one, a candidate sign-in on another credential)
+    voids it: the process starts over. verify_failed rows are not attempts (Q1),
+    rows of an older window id count for nothing, and a window closed by too many
+    failures pins nothing."""
+    rows = this_window(registrations)
+    if window_spent(registrations):
+        raise PasskeyRefused("the window closed after too many failed registrations; "
+                             "start over with a new window id")
+    attempts = [r for r in rows if r.get("outcome") in REGISTRATION_OUTCOMES]
     if len(attempts) != 1:
         raise PasskeyRefused(f"{len(attempts)} registration attempts were logged; "
                              "pin only after exactly one. Close the window and start over")
@@ -340,7 +374,7 @@ def pin_candidate(registrations: List[Dict[str, Any]], said_at: datetime,
     at = _at(r.get("at"))
     if at is None or abs(at - said_at) > tolerance:
         raise PasskeyRefused("the registration isn't at the time Michael says he registered")
-    ok = [c for c in registrations if c.get("outcome") == CANDIDATE_OK
+    ok = [c for c in this_window(registrations) if c.get("outcome") == CANDIDATE_OK
           and c.get("credential_id") == r["credential_id"]]
     if len(ok) != 1:
         raise PasskeyRefused(f"{len(ok)} successful candidate sign-ins were logged for the "

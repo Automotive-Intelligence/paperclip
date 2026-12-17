@@ -279,7 +279,7 @@ async def app_css(request: Request):
 
 @router.get("/register.js")
 async def register_js(request: Request):
-    if not passkey.registration_open():
+    if not _window_open():
         return _404()
     return _static(request, "register.js", "text/javascript; charset=utf-8")
 
@@ -421,7 +421,7 @@ async def sendback(request: Request):
 # --------------------------------------------------------------------------- S2-A registration
 @router.get("/register")
 async def register_page(request: Request):
-    if not _host_ok(request) or not passkey.registration_open():
+    if not _host_ok(request) or not _window_open():
         return _404()
     return _resp(_page("Register your passkey",
                        "<h1>Register your passkey</h1><p>Do this once, on your phone. Register, "
@@ -431,16 +431,31 @@ async def register_page(request: Request):
                        "<pre id=\"out\"></pre>", script="register.js"))
 
 
+def _window_open() -> bool:
+    """Open in code (passkey.registration_open) AND not closed at run time by too
+    many failed registrations in this window (Q1). Every registration route,
+    register.js included, is a 404 otherwise."""
+    if not passkey.registration_open():
+        return False
+    return not passkey.window_spent(get_db().registrations_all())
+
+
+def _log_reg(db, row: Dict[str, Any], now: datetime) -> None:
+    """Every registration-log row carries this window's id (Q1)."""
+    db.log_registration({**row, "window_id": passkey.REGISTRATION_WINDOW_ID}, now)
+
+
 def _already_registered(db) -> bool:
-    return any(r.get("outcome") == "registered" for r in db.registrations_all())
+    return any(r.get("outcome") == "registered"
+               for r in passkey.this_window(db.registrations_all()))
 
 
 def _refuse_extra_registration(request: Request, db, now: datetime,
                                credential_id: Optional[str] = None) -> Response:
     """S2-A condition 2: the window takes exactly one registration. A later attempt
     is refused and logged, and that voids the pin (pin_candidate refuses)."""
-    db.log_registration({"credential_id": credential_id, "outcome": "refused",
-                         "user_agent": (request.headers.get("user-agent") or "")[:400]}, now)
+    _log_reg(db, {"credential_id": credential_id, "outcome": "refused",
+                  "user_agent": (request.headers.get("user-agent") or "")[:400]}, now)
     _brief("Approval page: a second passkey registration was attempted; the pin is void "
            "and the process starts over", f"gate:extra-registration:{now:%Y-%m-%dT%H:%M}")
     return _resp({"error": "a passkey is already registered in this window; this attempt "
@@ -449,7 +464,7 @@ def _refuse_extra_registration(request: Request, db, now: datetime,
 
 @router.post("/register/options")
 async def register_options(request: Request):
-    if not _host_ok(request) or not _origin_ok(request) or not passkey.registration_open():
+    if not _host_ok(request) or not _origin_ok(request) or not _window_open():
         return _404()
     now = _now()
     if _already_registered(get_db()):
@@ -462,7 +477,7 @@ async def register_options(request: Request):
 
 @router.post("/register/verify")
 async def register_verify(request: Request):
-    if not _host_ok(request) or not _origin_ok(request) or not passkey.registration_open():
+    if not _host_ok(request) or not _origin_ok(request) or not _window_open():
         return _404()
     now = _now()
     db = get_db()
@@ -481,9 +496,20 @@ async def register_verify(request: Request):
                                                      "nonce": nonce})).digest()
         reg = passkey.verify_registration(data.get("credential"), challenge=challenge)
     except passkey.PasskeyRefused as e:
-        db.log_registration({"credential_id": raw_id, "user_agent": ua, "outcome": "refused"}, now)
-        return _resp({"error": str(e)}, status=403)
-    db.log_registration({**reg, "user_agent": ua, "outcome": "registered"}, now)
+        # Q1: no key is registered yet, so a failed verification is not an attempt.
+        # It is logged as verify_failed and filed; the 4th closes the window.
+        _log_reg(db, {"credential_id": raw_id, "user_agent": ua,
+                      "outcome": passkey.VERIFY_FAILED}, now)
+        n = sum(1 for r in passkey.this_window(db.registrations_all())
+                if r.get("outcome") == passkey.VERIFY_FAILED)
+        closed = n > passkey.MAX_VERIFY_FAILURES
+        _brief(f"Approval page: passkey registration failed verification ({n} of "
+               f"{passkey.MAX_VERIFY_FAILURES} allowed)"
+               + ("; the window is now closed and reopening takes a new window id in code"
+                  if closed else ""),
+               f"gate:registration-verify-failed:{passkey.REGISTRATION_WINDOW_ID}:{n}")
+        return _resp({"error": str(e), "window_closed": closed}, status=403)
+    _log_reg(db, {**reg, "user_agent": ua, "outcome": "registered"}, now)
     return _resp({"registered": True, "at": now.isoformat(timespec="seconds"),
                   "credential_id": reg["credential_id"], "public_key": reg["public_key"]})
 
@@ -498,9 +524,16 @@ def _candidate_challenge(nonce: str, expiry: str) -> bytes:
                                             "nonce": nonce, "expiry": expiry})).digest()
 
 
+def _one_registration_or_none(db) -> Optional[Dict[str, Any]]:
+    """The logged registration of this window, read for comparison only."""
+    regs = [r for r in passkey.this_window(db.registrations_all())
+            if r.get("outcome") == "registered"]
+    return regs[0] if len(regs) == 1 else None
+
+
 @router.post("/register/candidate/options")
 async def candidate_options(request: Request):
-    if not _host_ok(request) or not _origin_ok(request) or not passkey.registration_open():
+    if not _host_ok(request) or not _origin_ok(request) or not _window_open():
         return _404()
     now = _now()
     db = get_db()
@@ -517,7 +550,7 @@ async def candidate_options(request: Request):
 
 @router.post("/register/candidate/verify")
 async def candidate_verify(request: Request):
-    if not _host_ok(request) or not _origin_ok(request) or not passkey.registration_open():
+    if not _host_ok(request) or not _origin_ok(request) or not _window_open():
         return _404()
     now = _now()
     db = get_db()
@@ -535,10 +568,21 @@ async def candidate_verify(request: Request):
                                         challenge=_candidate_challenge(nonce, payload["expiry"]),
                                         registration=reg)
     except passkey.PasskeyRefused as e:
-        db.log_registration({"credential_id": raw_id, "user_agent": ua,
-                             "outcome": passkey.CANDIDATE_REFUSED}, now)
+        logged = _one_registration_or_none(db)
+        if logged is not None and raw_id != logged["credential_id"]:
+            # Q1: a candidate sign-in on any credential other than the logged one
+            # counts as an attempt in the window, and voids the pin.
+            _log_reg(db, {"credential_id": raw_id or None, "user_agent": ua,
+                          "outcome": passkey.CANDIDATE_OTHER}, now)
+            _brief("Approval page: a candidate sign-in used a credential other than the "
+                   "registered one; the pin is void and the process starts over",
+                   f"gate:candidate-other:{now:%Y-%m-%dT%H:%M}")
+            return _resp({"logged": True, "ok": False, "error": str(e),
+                          "pin_void": True}, status=403)
+        _log_reg(db, {"credential_id": raw_id, "user_agent": ua,
+                      "outcome": passkey.CANDIDATE_REFUSED}, now)
         return _resp({"logged": True, "ok": False, "error": str(e)}, status=403)
-    db.log_registration({"credential_id": reg["credential_id"], "user_agent": ua,
-                         "outcome": passkey.CANDIDATE_OK}, now)
+    _log_reg(db, {"credential_id": reg["credential_id"], "user_agent": ua,
+                  "outcome": passkey.CANDIDATE_OK}, now)
     return _resp({"logged": True, "ok": True, "at": now.isoformat(timespec="seconds"),
                   "note": "Logged only. Tell the TP this time and that it was you."})

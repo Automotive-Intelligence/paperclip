@@ -153,3 +153,15 @@ def test_pg_nonces_are_single_use_and_sessions_expire(pg):
 def test_pg_insert_is_refused_outside_verify_and_release(pg):
     with pytest.raises(gdb.GateDBError):
         pg.insert_approval({}, H.NOW)
+
+
+def test_pg_registration_rows_carry_their_window_id(pg):
+    """Q1: the registration log keeps each row's window id, so a new window
+    ignores the rows of an old one."""
+    pg.log_registration({"credential_id": "c1", "outcome": "verify_failed",
+                         "window_id": "w-old"}, H.NOW)
+    pg.log_registration({"credential_id": "c2", "outcome": "registered", "public_key": "k",
+                         "window_id": "w-new"}, H.NOW)
+    rows = pg.registrations_all()
+    assert [(r["credential_id"], r["window_id"]) for r in rows] == [("c1", "w-old"),
+                                                                    ("c2", "w-new")]

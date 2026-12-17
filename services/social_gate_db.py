@@ -103,8 +103,10 @@ CREATE TABLE IF NOT EXISTS social_gate_registrations (
     user_agent    TEXT,
     public_key    TEXT,
     sign_count    BIGINT,
-    outcome       TEXT NOT NULL
+    outcome       TEXT NOT NULL,
+    window_id     TEXT
 );
+ALTER TABLE social_gate_registrations ADD COLUMN IF NOT EXISTS window_id TEXT;
 CREATE TABLE IF NOT EXISTS social_gate_uploads (
     url         TEXT PRIMARY KEY,
     sha256      TEXT NOT NULL,
@@ -325,12 +327,15 @@ class PgGateDB:
     # registration window log
     def log_registration(self, row: Dict[str, Any], now: datetime) -> None:
         self._x("INSERT INTO social_gate_registrations (at, credential_id, user_agent, "
-                "public_key, sign_count, outcome) VALUES (%s, %s, %s, %s, %s, %s)",
+                "public_key, sign_count, outcome, window_id) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s)",
                 (now, row.get("credential_id"), (row.get("user_agent") or "")[:400],
-                 row.get("public_key"), row.get("sign_count"), row.get("outcome") or "?"))
+                 row.get("public_key"), row.get("sign_count"), row.get("outcome") or "?",
+                 row.get("window_id")))
 
     def registrations_all(self) -> List[Dict[str, Any]]:
-        cols = ("at", "credential_id", "user_agent", "public_key", "sign_count", "outcome")
+        cols = ("at", "credential_id", "user_agent", "public_key", "sign_count", "outcome",
+                "window_id")
         return [dict(zip(cols, r)) for r in self._q(
             f"SELECT {', '.join(cols)} FROM social_gate_registrations ORDER BY id")]
 
