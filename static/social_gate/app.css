@@ -1,0 +1,21 @@
+body { font: 17px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0;
+       background: #f5f5f4; color: #1c1917; }
+main { max-width: 680px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 1.4em; }
+.item { background: #fff; border: 1px solid #d6d3d1; border-radius: 10px; padding: 14px;
+        margin: 0 0 18px; }
+.item header { font-weight: 600; margin-bottom: 6px; }
+.slot, .label { color: #57534e; margin: 6px 0 2px; }
+pre.words, pre.inbound { white-space: pre-wrap; word-wrap: break-word; font: inherit;
+        background: #fafaf9; border: 1px solid #e7e5e4; border-radius: 6px; padding: 8px;
+        margin: 0; }
+pre.inbound { background: #eff6ff; }
+img.media { display: block; max-width: 100%; margin: 10px 0; border-radius: 6px; }
+.actions { margin-top: 12px; }
+button { font: inherit; padding: 10px 14px; border-radius: 8px; border: 1px solid #a8a29e;
+         background: #fff; margin: 4px 6px 4px 0; }
+button.approve { background: #166534; color: #fff; border-color: #166534; }
+textarea.note { display: block; width: 100%; box-sizing: border-box; margin: 6px 0;
+                font: inherit; min-height: 2.6em; }
+.warn { color: #9a3412; }
+.result { font-weight: 600; }
