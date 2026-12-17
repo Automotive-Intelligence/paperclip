@@ -184,8 +184,9 @@ def test_a_later_attempt_voids_the_pin_even_after_the_candidate_sign_in(client, 
 # --------------------------------------------------------------------------- condition 3
 def _good_log(client):
     soft = H.SoftKey()
-    reg = _register(client, soft).json()
+    assert _register(client, soft).status_code == 200
     assert _candidate(client, soft).status_code == 200
+    reg = next(r for r in _log() if r["outcome"] == "registered")
     return soft, reg, _log()
 
 
@@ -392,3 +393,24 @@ def test_verify_failed_rows_are_not_attempts_and_old_windows_count_for_nothing()
     assert passkey.the_one_registration(old + [reg]) == reg
     with pytest.raises(passkey.PasskeyRefused, match="window closed"):
         passkey.the_one_registration(fails + fails[:1] + [reg])
+
+
+# --------------------------------------------------------------------------- the sitting's id check
+def test_the_success_screen_shows_the_first_6_characters_of_the_id_and_nothing_else(client,
+                                                                                   gate_fakes):
+    """At the sitting Michael reads aloud the first 6 characters of the credential
+    id on his screen; Security checks them against the pin and the export."""
+    soft = H.SoftKey()
+    r = _register(client, soft)
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body) == {"registered", "at", "credential_id_starts"}
+    full = H.b64url(soft.cred_id)
+    assert body["credential_id_starts"] == full[:6] and len(full) > 6
+    logged = next(x for x in _log() if x["outcome"] == "registered")
+    assert logged["credential_id"].startswith(body["credential_id_starts"])
+    assert full not in r.text and logged["public_key"] not in r.text
+    js = open(os.path.join(_REPO, "static", "social_gate", "register.js"),
+              encoding="utf-8").read()
+    assert '"Credential ID starts with: " + res.credential_id_starts' in js
+    assert "res.public_key" not in js and "res.credential_id +" not in js

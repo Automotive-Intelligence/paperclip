@@ -280,7 +280,10 @@ def test_one_registration_in_the_open_window_is_logged_and_can_be_pinned(client,
         "nonce": c["nonce"], "credential": soft.assertion(_challenge(c["options"]))}
     ).status_code == 200
     pin = passkey.pin_candidate(get_db().registrations_all(), said_at=H.later(minutes=3))
-    assert pin == {"credential_id": H.b64url(soft.cred_id), "public_key": r.json()["public_key"]}
+    assert pin == {"credential_id": H.b64url(soft.cred_id), "public_key": log[0]["public_key"]}
+    # The success screen carries the first 6 characters of the id and nothing else secret.
+    assert r.json() == {"registered": True, "at": H.NOW.isoformat(timespec="seconds"),
+                        "credential_id_starts": H.b64url(soft.cred_id)[:6]}
 
 
 def test_a_second_registration_attempt_is_logged_and_the_pin_step_refuses(client, monkeypatch):

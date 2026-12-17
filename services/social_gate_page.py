@@ -431,6 +431,9 @@ async def register_page(request: Request):
                        "<pre id=\"out\"></pre>", script="register.js"))
 
 
+CREDENTIAL_ID_SHOWN = 6
+
+
 def _window_open() -> bool:
     """Open in code (passkey.registration_open) AND not closed at run time by too
     many failed registrations in this window (Q1). Every registration route,
@@ -510,8 +513,11 @@ async def register_verify(request: Request):
                f"gate:registration-verify-failed:{passkey.REGISTRATION_WINDOW_ID}:{n}")
         return _resp({"error": str(e), "window_closed": closed}, status=403)
     _log_reg(db, {**reg, "user_agent": ua, "outcome": "registered"}, now)
+    # The success screen shows the first CREDENTIAL_ID_SHOWN characters of the
+    # credential id, for Michael to read aloud at the sitting and Security to check
+    # against the pin and the export. Nothing else: no full id, no public key.
     return _resp({"registered": True, "at": now.isoformat(timespec="seconds"),
-                  "credential_id": reg["credential_id"], "public_key": reg["public_key"]})
+                  "credential_id_starts": reg["credential_id"][:CREDENTIAL_ID_SHOWN]})
 
 
 # --------------------------------------------------------------------------- S2-A candidate sign-in

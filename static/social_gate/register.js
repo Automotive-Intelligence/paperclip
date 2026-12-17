@@ -51,8 +51,9 @@ async function register() {
       },
       clientExtensionResults: {}
     }});
-    out.textContent = "Registered at " + res.at + ". Now tap \"Sign in once\" below.\n\n" +
-      "credential_id: " + res.credential_id + "\npublic_key: " + res.public_key;
+    out.textContent = "Registered at " + res.at + ".\n\n" +
+      "Credential ID starts with: " + res.credential_id_starts + "\n\n" +
+      "Read those 6 characters aloud. Now tap \"Sign in once\" below.";
     var c = document.getElementById("candidate");
     if (c) c.hidden = false;
   } catch (e) { out.textContent = "Not registered: " + e.message; }
