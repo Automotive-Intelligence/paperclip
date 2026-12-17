@@ -4,7 +4,9 @@ Studio Social approval gate, step 2, sections 2 and 3.
 
 The engine (and Sonar and the concierge, for replies) writes one PACKET per item
 at studio_packets/<brand>/<week>/<item-id>.json, with its images next to it.
-Iris writes her verdict next to the packet as <item-id>.iris.json.
+Iris writes her verdict next to the packet as <item-id>.iris.json, with
+tools/iris_verdict.py only (CTO ruling 2): it hashes the image bytes itself. This
+module only READS that file; nothing in paperclip's services writes it.
 
 D1, THE PACKET'S STATE IS A LABEL, NOT AUTHORITY. avo-telemetry is a repo any
 session can push to. So load_item() works everything out again, in memory, from

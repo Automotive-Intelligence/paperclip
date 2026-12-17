@@ -36,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 SLOT_MIN_LEAD = timedelta(minutes=20)       # S2-E: an R8 run falls between approval and going public
 DM_EXPIRY = timedelta(hours=24)             # TP ruling 6: an unapproved DM draft expires unsent
+IRIS_WAIT_REPORT = timedelta(hours=24)      # CTO ruling 2: a Brief line counts items stuck on Iris
 WAITING_STATES = {"zernio": ("submitted",), "export": ("drafted", "iris_passed"),
                   "reply": ("drafted",)}
 CLOSED_STATES = ("returned", "sent", "released", "posted")
@@ -405,8 +406,13 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
         return {"ok": False, "error": f"packets unreadable: {type(e).__name__}"}
     out["errors"].extend(errors)
     packs = set()
+    iris_waiting = 0
     for li in items:
         try:
+            if li.state == "drafted" and li.image_shas and li.iris_problem == "no Iris verdict":
+                created = _parse(((li.packet.get("history") or [{}])[0] or {}).get("at"))
+                if created is not None and now - created > IRIS_WAIT_REPORT:
+                    iris_waiting += 1
             if li.state == "drafted" and li.image_shas:
                 verdict_problem = li.iris_problem
                 if not verdict_problem:
@@ -435,6 +441,11 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
                 out["released"] += 1
         except Exception as e:  # noqa: BLE001
             out["errors"].append(f"pack {brand}/{pack}: {type(e).__name__}")
+    out["iris_waiting_over_24h"] = iris_waiting
+    if iris_waiting:
+        # Ruling 2: the .iris-request.json files are Iris's queue; a stuck queue shows.
+        _brief(f"{iris_waiting} item(s) waiting on Iris for more than 24 hours",
+               f"gate:iris-waiting:{now.date()}")
     waiting = [li for li in items if is_waiting(li, now)]
     counts = {road: sum(1 for li in waiting if li.road == road) for road in F.ROADS}
     out["waiting"] = counts
