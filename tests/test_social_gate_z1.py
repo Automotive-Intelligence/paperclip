@@ -124,3 +124,77 @@ def test_an_added_field_means_the_approve_call_is_refused(gate_fakes, zernio, ke
     with pytest.raises(R.GateRefused, match="can't be checked"):
         H.approve(key, H.ref_of(path))
     assert not [u for _, u, _ in zernio.calls if u.endswith("/review")]
+
+
+# --------------------------------------------------------------------------- Z1b (Security ruling 2026-12-16)
+# The TP's read-only dry run against real Zernio posts found every post raising
+# on fields Zernio adds itself. Security classified them; these tests pin it.
+Z1B_POST_SERVER = {"workspaceId": "ws_5f2c", "publishingClaimedAt": "2027-01-06T15:00:02Z",
+                   "mediaCleanedAt": "2027-01-13T15:00:00Z",
+                   "lastEnqueuedAt": "2027-01-06T14:59:00Z", "origin": "api",
+                   "crosspostingEnabled": True,
+                   "metadata": {"usageCounted": True, "usageRefunded": False},
+                   "recycling": {"enabled": False, "gapFreq": "week"}}
+Z1B_ENTRY_SERVER = {"profileId": "prof_77a1",
+                    "contentHash": "9b1f3c0e7a52d4e8b6c1a0f9e2d3c4b5a6978877665544332211ffeeddccbbaa"}
+
+
+def test_z1b_a_copy_carrying_only_server_fields_stays_proven():
+    plain = F.zernio_body_from_post(_post())
+    post = _post(**SERVER_FIELDS, **Z1B_POST_SERVER, title="", tags=[])
+    post["platforms"][0].update(ENTRY_SERVER, **Z1B_ENTRY_SERVER,
+                                isTrialReel=False, trialGraduationStrategy=None)
+    post["mediaItems"][0].update({"fileId": "f1", "size": 123, "mimeType": "image/png",
+                                  "thumbnail": None, "instagramThumbnail": "",
+                                  "subtitles": [], "altText": ""})
+    assert F.zernio_body_from_post(post) == plain
+
+
+def test_z1b_a_server_fields_only_copy_stays_proven_end_to_end(gate_fakes, zernio, key):
+    path, pid = _submitted(gate_fakes)
+    zernio.posts[pid].update(Z1B_POST_SERVER)
+    zernio.posts[pid]["platforms"][0].update(Z1B_ENTRY_SERVER)
+    assert H.approve(key, H.ref_of(path))["released"] is True
+    assert C.run_checker(H.NOW)["pulled_back"] == []
+
+
+def test_z1b_metadata_slot_raises():
+    with pytest.raises(F.FingerprintError, match=r"post\.metadata\.slot"):
+        F.zernio_body_from_post(_post(metadata={"usageCounted": True,
+                                                "slot": "2027-01-06T15:00:00Z"}))
+
+
+def test_z1b_recycling_enabled_true_raises():
+    with pytest.raises(F.FingerprintError, match=r"post\.recycling\.enabled"):
+        F.zernio_body_from_post(_post(recycling={"enabled": True, "gapFreq": "week"}))
+
+
+@pytest.mark.parametrize("where,field,value", [
+    ("post", "title", "A title"), ("post", "tags", ["added"]),
+    ("media", "thumbnail", "https://x.example/t.png"),
+    ("media", "instagramThumbnail", "https://x.example/ig.png"),
+    ("media", "subtitles", [{"url": "https://x.example/s.vtt"}]),
+    ("media", "altText", "alt text"),
+    ("platform", "isTrialReel", True), ("platform", "trialGraduationStrategy", "MANUAL")])
+def test_z1b_each_must_be_empty_field_raises(where, field, value):
+    post = _post()
+    target = {"post": post, "media": post["mediaItems"][0],
+              "platform": post["platforms"][0]}[where]
+    target[field] = value
+    with pytest.raises(F.FingerprintError, match=rf"{where}\.{field} \(Z1\)"):
+        F.zernio_body_from_post(post)
+
+
+def test_z1b_no_must_be_empty_field_is_allow_listed():
+    assert not F._POST_MUST_BE_EMPTY & (F._POST_READ | F._POST_SERVER)
+    assert not F._ENTRY_MUST_BE_EMPTY & (F._ENTRY_READ | F._ENTRY_SERVER)
+    assert not F._MEDIA_MUST_BE_EMPTY & (F._MEDIA_READ | F._MEDIA_SERVER)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("metadata", {"brand": "agentdriveway"}), ("metadata", {"usageCounted": "yes"}),
+    ("recycling", {"enabled": False, "gapFreq": "week", "count": 3}),
+    ("recycling", {"enabled": "true"})])
+def test_z1b_metadata_and_recycling_allow_only_the_ruled_keys(field, value):
+    with pytest.raises(F.FingerprintError, match="Z1"):
+        F.zernio_body_from_post(_post(**{field: value}))

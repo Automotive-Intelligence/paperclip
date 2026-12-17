@@ -224,13 +224,29 @@ def zernio_item(body: Dict[str, Any], *, profile_id: str,
 _POST_READ = {"content", "platforms", "mediaItems", "scheduledFor", "timezone"}
 _POST_SERVER = {"_id", "id", "__v", "userId", "status", "createdAt", "updatedAt",
                 "publishedAt", "analytics", "platformResults", "profileId",
-                "contentNotRetained"}
+                "contentNotRetained",
+                # Security ruling Z1b (2026-12-16), from the TP's read-only dry run on
+                # real posts. crosspostingEnabled: Zernio's v2 migration notes say it
+                # has no effect on publishing.
+                "workspaceId", "publishingClaimedAt", "mediaCleanedAt", "lastEnqueuedAt",
+                "origin", "crosspostingEnabled"}
+# Z1b: post.metadata is read key by key. Only these two booleans are ignored; any
+# other non-empty key raises (metadata.slot and metadata.brand included).
+_METADATA_SERVER = {"usageCounted", "usageRefunded"}
+# Z1b: post.recycling. gapFreq is ignored only while enabled is false or absent.
+_RECYCLING_IDLE = {"gapFreq"}
+# Z1b: never ignored. Each raises when non-empty (false counts as empty). These
+# are listed so no later edit moves them into a SERVER set by accident.
+_POST_MUST_BE_EMPTY = {"title", "tags"}
+_MEDIA_MUST_BE_EMPTY = {"thumbnail", "instagramThumbnail", "subtitles", "altText"}
+_ENTRY_MUST_BE_EMPTY = {"isTrialReel", "trialGraduationStrategy"}
 _ENTRY_READ = {"platform", "accountId", "platformSpecificData", "platformSpecificContent",
                "customContent", "customMedia", "scheduledFor"}
 _ENTRY_SERVER = {"_id", "id", "status", "platformPostId", "platformPostUrl", "publishedAt",
-                 "removedFromPlatformAt", "isTrialReel", "trialGraduationStrategy",
+                 "removedFromPlatformAt",
                  "publishAttempts", "publishRetries", "errorMessage", "errorCategory",
-                 "errorSource", "platformError", "analytics", "createdAt", "updatedAt"}
+                 "errorSource", "platformError", "analytics", "createdAt", "updatedAt",
+                 "profileId", "contentHash"}                              # Z1b
 _MEDIA_READ = {"url", "type"}
 _MEDIA_SERVER = {"_id", "id", "fileId", "filename", "size", "mimeType", "accountId",
                  "tiktokProcessed"}
@@ -247,8 +263,53 @@ def _empty(v: Any) -> bool:
     return False
 
 
+def _refuse_metadata(v: Any) -> None:
+    """Z1b: post.metadata may carry only usageCounted and usageRefunded, as
+    booleans. Any other non-empty key, or a non-object, raises."""
+    if _empty(v):
+        return
+    if not isinstance(v, dict):
+        raise FingerprintError("Zernio's copy carries post.metadata that isn't an object (Z1)")
+    for k, x in v.items():
+        if k in _METADATA_SERVER and isinstance(x, bool):
+            continue
+        if _empty(x):
+            continue
+        raise FingerprintError(f"Zernio's copy carries a field the gate never sends: "
+                               f"post.metadata.{k} (Z1)")
+
+
+def _refuse_recycling(v: Any) -> None:
+    """Z1b: post.recycling is ignored only while enabled is false or absent, and
+    then only gapFreq may be set. enabled true, or any other non-empty key, raises."""
+    if _empty(v):
+        return
+    if not isinstance(v, dict):
+        raise FingerprintError("Zernio's copy carries post.recycling that isn't an object (Z1)")
+    if v.get("enabled") not in (None, False):
+        raise FingerprintError("Zernio's copy has recycling switched on: post.recycling.enabled (Z1)")
+    for k, x in v.items():
+        if k == "enabled" or k in _RECYCLING_IDLE or _empty(x):
+            continue
+        raise FingerprintError(f"Zernio's copy carries a field the gate never sends: "
+                               f"post.recycling.{k} (Z1)")
+
+
 def _refuse_extra(obj: Dict[str, Any], read: set, server: set, where: str) -> None:
+    must_be_empty = {"post": _POST_MUST_BE_EMPTY, "platform": _ENTRY_MUST_BE_EMPTY,
+                     "media": _MEDIA_MUST_BE_EMPTY}[where]
     for k, v in obj.items():
+        if k in must_be_empty:
+            if not _empty(v):
+                raise FingerprintError(f"Zernio's copy carries a field the gate never "
+                                       f"sends: {where}.{k} (Z1)")
+            continue
+        if where == "post" and k == "metadata":
+            _refuse_metadata(v)
+            continue
+        if where == "post" and k == "recycling":
+            _refuse_recycling(v)
+            continue
         if k in read or k in server or _empty(v):
             continue
         if where == "post" and k == "visibility" and v == "public":
