@@ -22,13 +22,10 @@ import logging
 import os
 from typing import Any, Dict, List, Set
 
-import requests
-
 from services.database import execute_query, fetch_all
 
 logger = logging.getLogger(__name__)
 
-_BASE = "https://zernio.com/api/v1"
 _EXCLUDE = ("bookd", "book'd", "ryan", "velazquez", "paper", "purpose")  # Book'd/Ryan + P&P are not Sonar's
 _SOURCES = (
     ("comment",    "/inbox/comments", {"limit": 100}),
@@ -48,20 +45,17 @@ CREATE TABLE IF NOT EXISTS sonar_handled (
 
 
 def _pull(endpoint: str, params: dict) -> List[dict]:
-    key = (os.getenv("ZERNIO_API_KEY") or "").strip()
-    if not key:
+    """Read only, through the approval gate's lock (tools/zernio_lock.py)."""
+    if not (os.getenv("ZERNIO_API_KEY") or "").strip():
         logger.error("[sonar] ZERNIO_API_KEY missing")
         return []
+    from tools import zernio_lock
     try:
-        r = requests.get(f"{_BASE}{endpoint}", headers={"Authorization": f"Bearer {key}"},
-                         params=params, timeout=25)
-    except requests.RequestException as e:
+        data = zernio_lock.get(endpoint, params=params, timeout=25)
+    except Exception as e:
         logger.warning("[sonar] %s pull failed: %s", endpoint, e)
         return []
-    if not r.ok:
-        logger.warning("[sonar] %s %s: %s", endpoint, r.status_code, r.text[:120])
-        return []
-    return (r.json() or {}).get("data", []) or []
+    return (data or {}).get("data", []) or []
 
 
 def _excluded(account: str) -> bool:
@@ -112,6 +106,9 @@ def pull_new(handled: Set[str]) -> List[Dict[str, Any]]:
                         # accountId + a composite `id`, no separate post_id/media_id).
                         # It's the missing piece the classifier's auto-send path needs.
                         "account_id": it.get("accountId"),
+                        # A comment reply needs the post and comment ids. When the
+                        # record lacks them no reply draft is written (step 2).
+                        "post_id": it.get("postId"), "comment_id": it.get("commentId"),
                         "platform": it.get("platform"),
                         "text": (it.get("content") or it.get("text") or "")[:1000],
                         "url": it.get("permalink") or it.get("url") or "",
@@ -152,6 +149,34 @@ def _file_escalations(items: List[dict]) -> bool:
                            brand=i.get("account"), detail=detail or None, url=i.get("url")):
             filed += 1
     return filed > 0
+
+
+def _draft_comment_reply(item: dict, draft: Any) -> bool:
+    """Write one comment reply draft as an approval-gate packet. True if written."""
+    draft = (draft or "").strip() if isinstance(draft, str) else ""
+    if item.get("kind") != "comment" or not draft or not item.get("post_id") \
+            or not item.get("comment_id") or not item.get("account_id"):
+        return False
+    import re
+    from datetime import datetime, timezone
+    from services.social_gate_store import week_of, write_packet
+    safe = lambda v: re.sub(r"[^A-Za-z0-9_-]", "-", str(v or ""))[:60]  # noqa: E731
+    now = datetime.now(timezone.utc)
+    try:
+        write_packet({
+            "item_id": f"comment-{safe(item['post_id'])}-{safe(item['comment_id'])}",
+            "road": "reply", "brand": safe(item.get("account")) or "unknown",
+            "brand_display": str(item.get("account") or ""), "week": week_of(now.date()),
+            "reply": {"kind": "comment", "platform": str(item.get("platform") or ""),
+                      "account_id": str(item["account_id"]), "thread_id": str(item["post_id"]),
+                      "comment_id": str(item["comment_id"]),
+                      "in_reply_to": str(item["comment_id"]),
+                      "inbound_text": item.get("text") or "", "message": draft,
+                      "created_at": now.isoformat(timespec="seconds")}})
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[sonar] comment reply draft not written: %s", type(e).__name__)
+        return False
 
 
 def run_sweep(*, commit: bool = True) -> Dict[str, Any]:
@@ -195,7 +220,12 @@ def _run_sweep(*, commit: bool = True) -> Dict[str, Any]:
         if tier == "lead":
             leads += 1                      # Sonar's classifier owns the CRO route + reply draft
         elif tier == "auto":
-            autos += 1                      # Sonar's classifier owns the gated auto-reply send
+            # APPROVAL GATE, step 2: an "auto" reply is a draft for Michael on the
+            # approval page, never a send. No draft can be written -> escalate.
+            if commit and _draft_comment_reply(it, (res or {}).get("draft")):
+                autos += 1
+            else:
+                escalations.append(it)
         else:
             escalations.append(it)          # escalate / complaint / ambiguous -> a human
         if commit:

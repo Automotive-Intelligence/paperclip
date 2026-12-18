@@ -57,5 +57,7 @@ def run_social_load(
                 "reason": d.get("reason"),
             })
 
-    ok = counts.get("error", 0) == 0 and counts.get("conflict", 0) == 0
+    # A job the approval gate held was not scheduled: never report it as ok.
+    ok = (counts.get("error", 0) == 0 and counts.get("conflict", 0) == 0
+          and counts.get("held_by_gate", 0) == 0)
     return {"ok": ok, "results": serialized, "counts": counts, "skipped": skipped}

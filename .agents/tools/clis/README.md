@@ -43,7 +43,6 @@ Every CLI reads credentials from environment variables:
 | `apollo` | `APOLLO_API_KEY` |
 | `beehiiv` | `BEEHIIV_API_KEY` |
 | `brevo` | `BREVO_API_KEY` |
-| `buffer` | `BUFFER_API_KEY` |
 | `calendly` | `CALENDLY_API_KEY` |
 | `clearbit` | `CLEARBIT_API_KEY` |
 | `customer-io` | `CUSTOMERIO_APP_KEY` (App API), `CUSTOMERIO_SITE_ID` + `CUSTOMERIO_API_KEY` (Track API) |
@@ -141,7 +140,6 @@ DOMAINS=$(rewardful affiliates list | jq -r '.data[].email')
 | `apollo.js` | Data Enrichment | [Apollo.io](https://apollo.io) |
 | `beehiiv.js` | Newsletter | [Beehiiv](https://beehiiv.com) |
 | `brevo.js` | Email/SMS | [Brevo](https://brevo.com) |
-| `buffer.js` | Social | [Buffer](https://buffer.com) |
 | `calendly.js` | Scheduling | [Calendly](https://calendly.com) |
 | `clearbit.js` | Data Enrichment | [Clearbit](https://clearbit.com) |
 | `customer-io.js` | Email | [Customer.io](https://customer.io) |

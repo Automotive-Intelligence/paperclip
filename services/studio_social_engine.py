@@ -195,56 +195,115 @@ def produce_brand(brand_cfg: dict, week_monday: str) -> Dict[str, Any]:
             "stamps": list(GATE_STAMPS)}
 
 
+def _profile_id(profiles: List[dict], profile_name: str) -> str:
+    for p in profiles or []:
+        if (p.get("name") or "").lower() == (profile_name or "").lower():
+            return str(p.get("_id") or "")
+    return ""
+
+
+def _write_packet(packet: Dict[str, Any], images: Dict[str, bytes], template: str) -> str:
+    """Seam: write one approval-gate packet to avo-telemetry (step 2, section 2)."""
+    from services.social_gate_store import write_packet
+    return write_packet(packet, images, template=template)
+
+
+def _item_id(brand_key: str, week_monday: str, post_key: str, platform: str) -> str:
+    import re as _re
+    raw = f"{brand_key}-{week_monday}-{post_key}-{platform}"
+    return _re.sub(r"[^A-Za-z0-9_-]", "-", raw)[:150]
+
+
+def _automated_checks(produced: Dict[str, Any]) -> Dict[str, Any]:
+    """F4: the engine's own checks, labeled as automated. They are not Iris."""
+    return {"label": "automated engine checks (not Iris)",
+            "stamps": list(produced.get("stamps") or [])}
+
+
 def schedule_brand(brand_cfg: dict, produced: Dict[str, Any], week_monday: str,
                    profiles: List[dict], accts: List[dict], content_id: str,
                    commit: bool) -> Dict[str, Any]:
-    """Upload each kept post's reviewed image, resolve the brand's Zernio accounts,
-    build jobs (stagger + X-280 guard), and hand them to the ONE loader."""
+    """APPROVAL GATE, step 2: nothing is posted or exported from here. On commit,
+    each kept post becomes one PACKET per platform item in avo-telemetry
+    (studio_packets/<brand>/<week>/<item-id>.json), with its reviewed image next to
+    it and a review request for Iris. The gate's tick submits Zernio items as
+    pending_approval once Iris passes them, and Michael approves each item on the
+    approval page. Export items become a pack only when every item is approved."""
     from tools.studio_publish import STAGGER
+    from tools.social_load import PostJob, final_zernio_body
+    brand_key = brand_cfg.get("brand_key") or brand_cfg["business_key"]
+    template = str(brand_cfg.get("brand_template") or brand_cfg["business_key"])
+    checks = _automated_checks(produced)
+    media = produced.get("media_bytes") or {}
     # MANUAL brands (social_mode: export) short-circuit BEFORE account resolution
-    # and before _upload_media. Those two calls are the Zernio spend; a pack that
-    # still uploaded its images would bill exactly the same while looking free.
+    # and before any upload. Those two calls are the Zernio spend.
     if str(brand_cfg.get("social_mode") or "zernio").lower() == "export":
         from services.studio_social_publish import build_export_items
-        from services.social_outbox import export
-        import os as _os
         items, skips = build_export_items(brand_cfg, produced["kept"], week_monday, STAGGER)
         if not items:
             return {"scheduled": [], "skips": skips, "held": True,
                     "reason": "export mode: no postable items"}
-        tok = _os.environ.get("SLIPSTREAM_GH_TOKEN") or _os.environ.get("GITHUB_TOKEN") or ""
-        if not tok:
-            return {"scheduled": [], "skips": skips, "held": True,
-                    "reason": "export mode: no github token, pack NOT written"}
-        images = {f"{k}.png": png for k, png in (produced.get("media_bytes") or {}).items()}
-        r = export(brand_cfg["business_key"], brand_cfg["display_name"],
-                   f"week-of-{week_monday}", items, tok, images=images)
+        if not commit:
+            return {"scheduled": [], "skips": skips, "held": False, "ok": True,
+                    "counts": {"dry-run": len(items)}}
+        paths = []
+        for it in items:
+            iid = _item_id(brand_key, week_monday, it["key"], it["platform"])
+            png = media.get(it["key"])
+            images = {f"{iid}.png": png} if png else {}
+            paths.append(_write_packet({
+                "item_id": iid, "road": "export", "brand": brand_key,
+                "brand_display": brand_cfg["display_name"], "week": week_monday,
+                "export": {"pack": f"week-of-{week_monday}", "platform": it["platform"],
+                           "text": it["text"], "first_comment": it.get("first_comment"),
+                           "when": it["when"]},
+                "automated_checks": checks}, images, template))
         return {"scheduled": [], "skips": skips, "held": False, "ok": True,
-                "exported": True, "outbox": r["folder"], "counts": {"exported": len(items)}}
+                "drafted": len(paths), "packets": paths, "counts": {"drafted": len(paths)}}
     accounts = resolve_accounts(profiles, accts, brand_cfg["zernio_profile"])
     if not accounts:
         return {"scheduled": [], "skips": [], "held": True,
                 "reason": f"{brand_cfg['zernio_profile']} not connected in Zernio"}
-    # Only upload real media when committing; a dry-run stays side-effect-free.
-    media_by_key: Dict[str, str] = {}
-    if commit:
-        for post in produced["kept"]:
-            png = produced["media_bytes"].get(post["key"])
-            if png:
-                media_by_key[post["key"]] = _upload_media(
-                    png, f"{brand_cfg['business_key']}_{content_id}_{post['key']}.png")
+    profile_id = _profile_id(profiles, brand_cfg["zernio_profile"])
+    # A marker per post key stands in for the image URL; the gate uploads the real
+    # bytes through the lock at submit time (S2-2), never here.
+    markers = {post["key"]: f"packet-image:{post['key']}" for post in produced["kept"]
+               if media.get(post["key"])}
     jobs, skips = build_jobs(brand_cfg, produced["kept"], week_monday, accounts,
-                             media_by_key, STAGGER, content_id)
+                             markers, STAGGER, content_id)
     if not jobs:
         return {"scheduled": [], "skips": skips, "held": True, "reason": "no schedulable jobs"}
-    # The ONE loader in both modes: commit=False is its real read-only dry-run
-    # (lists the live Zernio queue, checks conflicts, tags UTMs, publishes nothing).
-    # Stacking is opt-in per brand (Agent Driveway beside AvI on the shared page);
-    # every other brand's call is unchanged.
+    # The ONE loader, read-only (commit=False): lists the live Zernio queue, checks
+    # conflicts and lengths, tags UTMs, publishes nothing.
     stack = {"allow_stack": True} if brand_cfg.get("stack_on_shared_profile") else {}
-    summary = run_social_load(jobs, commit=commit, **stack)
-    return {"scheduled": summary.get("results", []), "skips": skips,
-            "counts": summary.get("counts", {}), "held": False, "ok": summary.get("ok", True)}
+    summary = run_social_load(jobs, commit=False, **stack)
+    results = summary.get("results", [])
+    if not commit:
+        return {"scheduled": results, "skips": skips, "counts": summary.get("counts", {}),
+                "held": False, "ok": summary.get("ok", True)}
+    fields = PostJob.__dataclass_fields__
+    paths = []
+    for i, (job, res) in enumerate(zip(jobs, results)):
+        if res.get("action") != "dry-run":
+            skips.append((job.get("content_id"), job.get("platform"),
+                          f"not drafted: {res.get('action')}"))
+            continue
+        post_key = next((m.split(":", 1)[1] for m in job.get("media_urls") or []
+                         if str(m).startswith("packet-image:")), None)
+        pj = PostJob(**{k: v for k, v in job.items() if k in fields and k != "media_urls"})
+        iid = _item_id(brand_key, week_monday, post_key or f"p{i}", job["platform"])
+        png = media.get(post_key) if post_key else None
+        images = {f"{iid}.png": png} if png else {}
+        paths.append(_write_packet({
+            "item_id": iid, "road": "zernio", "brand": brand_key,
+            "brand_display": brand_cfg["display_name"], "week": week_monday,
+            "zernio": {"profile_id": profile_id, "body": final_zernio_body(pj, i)},
+            "automated_checks": checks}, images, template))
+    if not paths:
+        return {"scheduled": [], "skips": skips, "counts": summary.get("counts", {}),
+                "held": True, "ok": False, "reason": "no item could be drafted"}
+    return {"scheduled": [], "skips": skips, "held": False, "ok": True,
+            "drafted": len(paths), "packets": paths, "counts": {"drafted": len(paths)}}
 
 
 # --------------------------------------------------------------------------- staging
@@ -278,6 +337,9 @@ def _receipt_md(week_monday: str, per_brand: Dict[str, Any], commit: bool) -> st
         cfg = b["cfg"]
         if b.get("held"):
             lines.append(f"- **{cfg['display_name']}**: HELD ({b.get('reason','')})")
+        elif b.get("drafted"):
+            lines.append(f"- **{cfg['display_name']}**: DRAFTED {b['drafted']} item(s) for "
+                         f"Iris and Michael's approval; skips: {len(b.get('skips', []))}")
         else:
             n = sum(1 for r in b.get("scheduled", []) if r.get("action") in ("scheduled", "dry-run"))
             lines.append(f"- **{cfg['display_name']}**: {'SCHEDULED' if commit else 'DRY-RUN'} "
@@ -354,7 +416,8 @@ def run_week(*, brands: Optional[List[str]] = None, commit: bool = False,
         # An exported brand produced real output even though it scheduled nothing.
         # Without this the verify step reads a full export-only run as "nothing
         # shipped" and refuses to stage the batch.
-        if not sched.get("held") and (sched.get("scheduled") or sched.get("exported")):
+        if not sched.get("held") and (sched.get("scheduled") or sched.get("exported")
+                                      or sched.get("drafted")):
             scheduled_any = True
 
     batch_md = _batch_md(week_monday, per_brand)

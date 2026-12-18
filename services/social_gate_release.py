@@ -1,0 +1,464 @@
+"""services/social_gate_release.py: verify_and_release() and the gate's moves.
+
+Studio Social approval gate, step 2, sections 2, 4, 5 and 6 (A1, A5, D1, S2-3, S2-E).
+
+THE ONE DOOR. verify_and_release() is:
+  * the only code that writes an approval record (5.4; social_gate_db refuses any
+    other caller at run time, and a static test greps for writers);
+  * the only caller of the Zernio approve call (A5; tools/zernio_lock refuses any
+    other caller at run time, and a static test lists every reference);
+  * the only caller of the reply sends, after approval (R11).
+
+It runs only after a valid passkey signature for the item's CURRENT fingerprint,
+worked out from the packet and the exact bytes paperclip just read (D1). The
+challenge is worked out again here, never taken from the browser (A1).
+
+AT EVERY MOVE (submit, release, send, Zernio approve) the gate works out again,
+from scratch: the fingerprint from the packet and the bytes it is about to send,
+the Iris match against those bytes, and the approval record for that fingerprint,
+whose stored signature must verify again against the pinned key
+(verified_approval_for). A row that doesn't verify counts for nothing. If any of
+the three fails, nothing moves, whatever the packet's state label says.
+"""
+from __future__ import annotations
+
+import logging
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from services import social_gate_fingerprint as F
+from services import social_gate_passkey as passkey
+from services import social_gate_store as store
+from services.social_gate_db import NONCE_TTL, get_db
+
+logger = logging.getLogger(__name__)
+
+SLOT_MIN_LEAD = timedelta(minutes=20)       # S2-E: an R8 run falls between approval and going public
+DM_EXPIRY = timedelta(hours=24)             # TP ruling 6: an unapproved DM draft expires unsent
+IRIS_WAIT_REPORT = timedelta(hours=24)      # CTO ruling 2: a Brief line counts items stuck on Iris
+WAITING_STATES = {"zernio": ("submitted",), "export": ("drafted", "iris_passed"),
+                  "reply": ("drafted",)}
+CLOSED_STATES = ("returned", "sent", "released", "posted")
+
+
+class GateRefused(Exception):
+    """The gate refused a move. Nothing public happened."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse(ts: Any) -> Optional[datetime]:
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+# --------------------------------------------------------------------------- 5.4 evidence
+def verified_approval_for(fp: str) -> Optional[Dict[str, Any]]:
+    """The approval record for this fingerprint, but only if its stored signature
+    verifies again against the pinned key, over a challenge worked out here from
+    the fingerprint the CALLER computed (not the stored column). The lookup is by
+    that fingerprint only (S2-3). None means: not approved."""
+    if not F.is_hex64(fp) or not passkey.approvals_enabled():
+        return None
+    try:
+        rows = get_db().approvals_for(fp)
+    except Exception as e:  # noqa: BLE001 - an unreadable table approves nothing
+        logger.warning("[social-gate] approvals unreadable: %s", type(e).__name__)
+        return None
+    for row in rows:
+        try:
+            if list(row.get("fingerprints") or []) != [fp] or len(row.get("item_ids") or []) != 1:
+                continue
+            challenge = F.approval_challenge(item_ids=list(row["item_ids"]), fingerprints=[fp],
+                                             nonce=str(row["nonce"]), expiry=str(row["expiry"]))
+        except (F.FingerprintError, KeyError, TypeError):
+            continue
+        if passkey.reverify_stored(row, challenge=challenge):
+            return row
+    return None
+
+
+# --------------------------------------------------------------------------- the queue
+def load_open_items(today=None) -> Tuple[List[store.LoadedItem], List[str]]:
+    """Every packet not yet closed, loaded fresh. Errors are returned, never hidden."""
+    items, errors = [], []
+    for path in store.list_packet_paths(today=today):
+        try:
+            li = store.load_item(path)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{path.rsplit('/', 1)[-1]}: {type(e).__name__}: {e}")
+            continue
+        if li.state not in CLOSED_STATES:
+            items.append(li)
+    return items, errors
+
+
+def _dm_expired(li: store.LoadedItem, now: datetime) -> bool:
+    created = _parse((li.packet.get("reply") or {}).get("created_at"))
+    return created is None or now - created > DM_EXPIRY
+
+
+def is_waiting(li: store.LoadedItem, now: datetime) -> bool:
+    """Waiting for Michael: the right state for its road, Iris passed (if it has an
+    image), not expired, not already approved."""
+    if li.state not in WAITING_STATES.get(li.road, ()):
+        return False
+    if not li.iris_ok:
+        return False
+    if li.road == "zernio" and not li.packet.get("zernio_post_id"):
+        return False
+    if li.road == "reply" and _dm_expired(li, now):
+        return False
+    return verified_approval_for(li.fingerprint) is None
+
+
+def waiting_items(now: Optional[datetime] = None) -> Tuple[List[store.LoadedItem], List[str]]:
+    now = now or _now()
+    items, errors = load_open_items(today=now.date())
+    return [li for li in items if is_waiting(li, now)], errors
+
+
+def find_by_ref(ref: str, now: datetime) -> store.LoadedItem:
+    """The packet behind an opaque page reference, read fresh. Only paths paperclip
+    listed itself can match; the ref is never used as a path."""
+    for path in store.list_packet_paths(today=now.date()):
+        if F.sha256_hex(path.encode("utf-8"))[:32] == str(ref or ""):
+            return store.load_item(path)
+    raise GateRefused("that item is not waiting for approval")
+
+
+def _find_waiting(ref: str, now: datetime) -> store.LoadedItem:
+    li = find_by_ref(ref, now)
+    if li.state in CLOSED_STATES or not is_waiting(li, now):
+        raise GateRefused("that item is not waiting for approval")
+    return li
+
+
+# --------------------------------------------------------------------------- approve
+def begin_approval(ref: str, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """A1: a single-use nonce and a challenge over this item's current fingerprint.
+    The browser gets the challenge to sign; the server keeps what it covers."""
+    now = now or _now()
+    if not passkey.approvals_enabled():
+        raise GateRefused("approvals are off until Michael's passkey is pinned and confirmed")
+    li = _find_waiting(ref, now)
+    nonce = secrets.token_urlsafe(32)
+    expiry = (now + NONCE_TTL).strftime("%Y-%m-%dT%H:%M:%SZ")
+    get_db().put_nonce(nonce, "approve", {"path": li.path, "item_ids": [li.item_id],
+                                          "fingerprints": [li.fingerprint],
+                                          "expiry": expiry}, now + NONCE_TTL)
+    challenge = F.approval_challenge(item_ids=[li.item_id], fingerprints=[li.fingerprint],
+                                     nonce=nonce, expiry=expiry)
+    return {"nonce": nonce, "options": passkey.authentication_options(challenge)}
+
+
+def _zernio_copy_fingerprint(post: Dict[str, Any]) -> str:
+    """The fingerprint of Zernio's own copy of a post: media through the lock's
+    upload record, the brand from the account's live profile."""
+    from tools import zernio_lock
+    body = F.zernio_body_from_post(post)
+    platforms = body.get("platforms") or []
+    if len(platforms) != 1:
+        raise F.FingerprintError("not one platform and one account")
+    profile = zernio_lock.account_profile_id(str(platforms[0].get("accountId") or ""))
+    db = get_db()
+    media = F.media_from_urls(body.get("mediaItems"), db.upload_sha)
+    body_wo_media = {k: v for k, v in body.items() if k != "mediaItems"}
+    return F.fingerprint(F.zernio_item(body_wo_media, profile_id=profile, media=media))
+
+
+def _latest_inbound_id(reply: Dict[str, Any]) -> str:
+    """The newest inbound message on the thread, read live. Raises if unreadable."""
+    from tools import zernio_lock
+    if reply.get("kind") == "dm":
+        msgs = zernio_lock.conversation_messages(str(reply.get("thread_id") or ""))
+        incoming = [m for m in msgs if isinstance(m, dict) and m.get("direction") == "incoming"]
+    else:
+        msgs = zernio_lock.comment_thread(str(reply.get("thread_id") or ""),
+                                          str(reply.get("account_id") or ""),
+                                          str(reply.get("comment_id") or ""))
+        incoming = [m for m in msgs if isinstance(m, dict)]   # any reply since is new
+    if not incoming:
+        return str(reply.get("comment_id") or "") if reply.get("kind") == "comment" else ""
+    incoming.sort(key=lambda m: str(m.get("createdAt") or m.get("createdTime") or ""))
+    last = incoming[-1]
+    return str(last.get("id") or last.get("_id") or last.get("messageId") or "")
+
+
+def verify_and_release(*, nonce: str, credential: Any,
+                       now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Verify Michael's signature for the item's current fingerprint, write the
+    approval record, then make the one move that item's road allows. Raises
+    GateRefused when nothing may move."""
+    from tools import zernio_lock
+    now = now or _now()
+    db = get_db()
+    if not passkey.approvals_enabled():
+        raise GateRefused("approvals are off until Michael's passkey is pinned and confirmed (R9)")
+    payload = db.take_nonce(str(nonce or ""), "approve", now)
+    if not payload:
+        raise GateRefused("that challenge is unknown, used or expired")
+    expiry = str(payload.get("expiry") or "")
+    exp = _parse(expiry)
+    if exp is None or exp <= now:
+        raise GateRefused("that challenge expired")
+
+    # D1: read the packet and its bytes again and work everything out from scratch.
+    try:
+        li = store.load_item(str(payload.get("path") or ""))
+    except Exception as e:  # noqa: BLE001
+        raise GateRefused(f"the item can't be read: {type(e).__name__}")
+    if [li.item_id] != payload.get("item_ids") or [li.fingerprint] != payload.get("fingerprints"):
+        raise GateRefused("the item changed since the challenge; nothing approved")
+    if not li.iris_ok:
+        raise GateRefused(li.iris_problem or "no Iris pass")
+    if li.road == "reply" and _dm_expired(li, now):
+        raise GateRefused("this reply draft expired unsent")
+
+    # A1: the challenge is worked out here, from the current packet.
+    challenge = F.approval_challenge(item_ids=[li.item_id], fingerprints=[li.fingerprint],
+                                     nonce=str(nonce), expiry=expiry)
+    try:
+        sig = passkey.verify_assertion(credential, challenge=challenge,
+                                       stored_sign_count=db.max_sign_count())
+    except passkey.PasskeyRefused as e:
+        raise GateRefused(str(e))
+
+    db.insert_approval({"road": li.road, "item_ids": [li.item_id],
+                        "fingerprints": [li.fingerprint],
+                        "post_id": li.packet.get("zernio_post_id") if li.road == "zernio" else None,
+                        "nonce": str(nonce), "expiry": expiry, **sig}, now)
+    db.add_sign_count(sig["sign_count"], now)
+    store.append_audit({"at": now.isoformat(timespec="seconds"), "road": li.road,
+                        "fingerprint": li.fingerprint, "event": "approved"})
+
+    # 5.4: the record is evidence. Verify it again, from the fingerprint just worked out.
+    record = verified_approval_for(li.fingerprint)
+    if record is None:
+        raise GateRefused("the approval record did not verify; nothing moved")
+    store.set_state(li, "approved")
+    result: Dict[str, Any] = {"approved": True, "road": li.road, "released": False}
+
+    if li.road == "zernio":
+        slot = _parse(li.item.get("slot_utc"))
+        if slot is None or slot - now < SLOT_MIN_LEAD:
+            # S2-E: the approval stays recorded; the item goes back for a new time.
+            store.set_state(li, "returned", note="slot too close, pick a new time")
+            result["message"] = "Slot too close, pick a new time. Sent back."
+            return result
+        post_id = str(record.get("post_id") or "")
+        try:
+            post = zernio_lock.get_post(post_id)
+            post = post.get("post") if isinstance(post.get("post"), dict) else post
+            matches = _zernio_copy_fingerprint(post) == li.fingerprint
+        except Exception as e:  # noqa: BLE001
+            raise GateRefused(f"Zernio's copy can't be checked: {type(e).__name__}")
+        if not matches:
+            raise GateRefused("Zernio's copy of the post doesn't match what you signed")
+        if str(post.get("status") or "") != "pending_approval":
+            raise GateRefused("the Zernio post is not waiting for approval")
+        zernio_lock.approve_post(post_id)             # A5: the one approve call
+        store.append_audit({"at": now.isoformat(timespec="seconds"), "road": "zernio",
+                            "fingerprint": li.fingerprint, "event": "zernio_approved"})
+        result.update(released=True, message="Approved. Zernio has it scheduled.")
+        return result
+
+    if li.road == "export":
+        e = li.packet.get("export") or {}
+        try:
+            result["pack"] = release_pack(str(li.packet.get("brand")), str(li.packet.get("week")),
+                                          str(e.get("pack") or ""), now=now)
+        except Exception as ex:  # noqa: BLE001 - the approval stands; the tick retries
+            result["pack"] = {"released": False, "reason": f"{type(ex).__name__}"}
+        result["released"] = bool(result["pack"].get("released"))
+        result["message"] = ("Approved. Pack released." if result["released"]
+                             else "Approved. The pack goes out when every item is approved.")
+        return result
+
+    # reply: only if the thread has had no new inbound message since the draft.
+    r = li.packet.get("reply") or {}
+    try:
+        latest = _latest_inbound_id(r)
+    except Exception as e:  # noqa: BLE001
+        raise GateRefused(f"the thread can't be read, nothing sent: {type(e).__name__}")
+    if latest != str(r.get("in_reply_to") or ""):
+        store.set_state(li, "returned", note="new inbound message on the thread; a new draft follows")
+        raise GateRefused("a new message came in on that thread; the approval is void")
+    if r.get("kind") == "dm":
+        zernio_lock.send_dm_reply(str(r.get("thread_id")), str(r.get("account_id")),
+                                  str(r.get("message")))
+    else:
+        zernio_lock.send_comment_reply(str(r.get("thread_id")), str(r.get("account_id")),
+                                       str(r.get("comment_id")), str(r.get("message")))
+    store.set_state(li, "sent")
+    store.append_audit({"at": now.isoformat(timespec="seconds"), "road": "reply",
+                        "fingerprint": li.fingerprint, "event": "sent"})
+    result.update(released=True, message="Approved and sent.")
+    return result
+
+
+def send_back(ref: str, note: str = "", now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Send back needs no signature: it moves nothing public (5.1). The page checks
+    session, Origin and POST before calling this (S2-C)."""
+    now = now or _now()
+    li = _find_waiting(ref, now)
+    store.set_state(li, "returned", note=("sent back by Michael: " + (note or "").strip())[:500])
+    return {"returned": True}
+
+
+# --------------------------------------------------------------------------- export release
+def release_pack(brand: str, week: str, pack: str, *, now: Optional[datetime] = None
+                 ) -> Dict[str, Any]:
+    """Write an export pack to the outbox only when EVERY item in it has a verified
+    approval of its current fingerprint, from the bytes about to be written."""
+    from services.social_outbox import export
+    folder = store.packet_dir(brand, week)
+    paths = [p for p in store.list_packet_paths(today=(now or _now()).date())
+             if p.startswith(folder + "/")]
+    members: List[store.LoadedItem] = []
+    for p in paths:
+        li = store.load_item(p)
+        if li.road == "export" and str((li.packet.get("export") or {}).get("pack")) == pack \
+                and li.state != "returned":
+            members.append(li)
+    if not members:
+        return {"released": False, "reason": "no items in the pack"}
+    if any(li.state == "released" for li in members):
+        return {"released": False, "reason": "already released"}
+    missing = [li for li in members if verified_approval_for(li.fingerprint) is None]
+    if missing:
+        return {"released": False, "reason": f"{len(missing)} item(s) not approved yet"}
+    items, images = [], {}
+    for li in members:
+        e = li.packet.get("export") or {}
+        name = (li.packet.get("images") or [{}])[0].get("file") if li.packet.get("images") else None
+        items.append({"platform": e.get("platform"), "text": e.get("text"),
+                      "first_comment": e.get("first_comment"), "when": e.get("when"),
+                      "image_file": name})
+        if name:
+            images[name] = li.images[name]
+    r = export(brand, str(members[0].packet.get("brand_display") or brand), pack, items,
+               store._token(), images=images)
+    if r.get("released") is True:
+        for li in members:
+            store.set_state(li, "released")
+    return r
+
+
+# --------------------------------------------------------------------------- submit (Zernio)
+def submit_zernio(li: store.LoadedItem) -> Dict[str, Any]:
+    """Create the Zernio post as pending_approval, only if Iris passed these exact
+    bytes. The images are uploaded through the lock in this run, from the bytes
+    just read and hashed, so the lock can fingerprint them itself (S2-2)."""
+    from tools import zernio_lock
+    if li.road != "zernio" or not li.iris_ok:
+        raise GateRefused("only a Zernio item with an Iris pass is submitted")
+    z = li.packet.get("zernio") or {}
+    body = dict(z.get("body") or {})
+    with zernio_lock.gate_run():
+        media = []
+        for img in li.packet.get("images") or []:
+            url = zernio_lock.upload_media(li.images[img["file"]], img["file"],
+                                           "video/mp4" if img.get("type") == "video" else "image/png")
+            media.append({"url": url, "type": img.get("type") or "image"})
+        if media:
+            body["mediaItems"] = media
+        res = zernio_lock.create_post(body)
+    post = res.get("post") if isinstance(res, dict) and isinstance(res.get("post"), dict) else res
+    pid = str((post or {}).get("_id") or "")
+    if not pid:
+        raise GateRefused("Zernio returned no post id")
+    store.set_state(li, "submitted", extra={"zernio_post_id": pid})
+    return {"submitted": True, "post_id": pid}
+
+
+# --------------------------------------------------------------------------- the tick
+def _brief(title: str, fingerprint: str, detail: str = "") -> None:
+    try:
+        from services import brief_items
+        brief_items.add("gate", title, fingerprint=fingerprint, detail=detail or None)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[social-gate] brief line not filed: %s", type(e).__name__)
+
+
+def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Every few minutes: label Iris passes, submit Zernio items, release packs whose
+    items are all approved, expire DM drafts after 24 hours, and push Michael when a
+    DM draft waits. Every count is reported; a listing failure is a failure."""
+    now = now or _now()
+    out: Dict[str, Any] = {"ok": True, "iris_passed": 0, "submitted": 0, "released": 0,
+                           "expired": 0, "errors": []}
+    try:
+        items, errors = load_open_items(today=now.date())
+    except Exception as e:  # noqa: BLE001
+        _brief("Approval gate: packets unreadable", f"gate:tick:{now.date()}:unreadable",
+               type(e).__name__)
+        return {"ok": False, "error": f"packets unreadable: {type(e).__name__}"}
+    out["errors"].extend(errors)
+    packs = set()
+    iris_waiting = 0
+    for li in items:
+        try:
+            if li.state == "drafted" and li.image_shas and li.iris_problem == "no Iris verdict":
+                created = _parse(((li.packet.get("history") or [{}])[0] or {}).get("at"))
+                if created is not None and now - created > IRIS_WAIT_REPORT:
+                    iris_waiting += 1
+            if li.state == "drafted" and li.image_shas:
+                verdict_problem = li.iris_problem
+                if not verdict_problem:
+                    store.set_state(li, "iris_passed")
+                    out["iris_passed"] += 1
+                elif "send_back" in verdict_problem:
+                    store.set_state(li, "returned", note="Iris sent it back")
+                    continue
+            if li.road == "zernio" and li.iris_ok and not li.packet.get("zernio_post_id") \
+                    and li.state in ("drafted", "iris_passed"):
+                submit_zernio(li)
+                out["submitted"] += 1
+            if li.road == "export" and li.state in ("drafted", "iris_passed", "approved"):
+                packs.add((str(li.packet.get("brand")), str(li.packet.get("week")),
+                           str((li.packet.get("export") or {}).get("pack") or "")))
+            if li.road == "reply" and li.state == "drafted" and _dm_expired(li, now):
+                store.set_state(li, "returned", note="expired unsent after 24 hours")
+                out["expired"] += 1
+                _brief("A DM reply draft expired unsent after 24 hours",
+                       f"gate:dm-expired:{li.fingerprint}", f"brand {li.packet.get('brand')}")
+        except Exception as e:  # noqa: BLE001
+            out["errors"].append(f"{li.item_id}: {type(e).__name__}: {getattr(e, 'reason', e)}")
+    for brand, week, pack in sorted(packs):
+        try:
+            if release_pack(brand, week, pack, now=now).get("released") is True:
+                out["released"] += 1
+        except Exception as e:  # noqa: BLE001
+            out["errors"].append(f"pack {brand}/{pack}: {type(e).__name__}")
+    out["iris_waiting_over_24h"] = iris_waiting
+    if iris_waiting:
+        # Ruling 2: the .iris-request.json files are Iris's queue; a stuck queue shows.
+        _brief(f"{iris_waiting} item(s) waiting on Iris for more than 24 hours",
+               f"gate:iris-waiting:{now.date()}")
+    waiting = [li for li in items if is_waiting(li, now)]
+    counts = {road: sum(1 for li in waiting if li.road == road) for road in F.ROADS}
+    out["waiting"] = counts
+    from services import social_gate_push as push
+    dm_waiting = sum(1 for li in waiting if li.road == "reply"
+                     and (li.packet.get("reply") or {}).get("kind") == "dm")
+    out["push"] = push.maybe_push(now, dm_waiting)
+    if sum(counts.values()):
+        _brief(f"{sum(counts.values())} item(s) waiting for your approval: {counts['zernio']} "
+               f"post(s), {counts['export']} pack item(s), {counts['reply']} repl(ies)",
+               f"gate:waiting:{now.date()}")
+    if out["errors"]:
+        out["ok"] = False
+        _brief("Approval gate tick had errors", f"gate:tick-errors:{now.date()}",
+               "; ".join(out["errors"][:5]))
+    return out

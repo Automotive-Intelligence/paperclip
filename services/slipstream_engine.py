@@ -185,6 +185,12 @@ def _distribute_social(cfg: dict, post: dict, slug: str, live_url: str) -> dict:
                      for j in jobs]
             r = export(brand, cfg.get("display_name", brand),
                        f"{datetime.now(timezone.utc):%Y-%m-%d}-{slug}", items, tok)
+            if r.get("released") is not True:
+                # Approval gate (R6): not released, so nothing was written.
+                logger.warning("[slipstream] %s (%s): social pack HELD by the approval "
+                               "gate, nothing written: %s", brand, slug, r.get("reason"))
+                return {"ok": False, "held": True, "exported": False,
+                        "error": r.get("reason") or "export: pack not released"}
             logger.info("[slipstream] %s EXPORTED %d post(s) to %s (manual posting, "
                         "no zernio)", brand, r["posts"], r["folder"])
             return {"ok": True, "exported": True, **r}

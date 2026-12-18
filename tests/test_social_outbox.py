@@ -34,9 +34,16 @@ def test_text_only_post_is_labelled_not_left_blank():
     assert "Image: none (text only)" in md
 
 
+def _released():
+    # Test-only stand-in for a pack whose every item has a complete gate record
+    # and Michael's approval (step 2). In step 1 nothing is ever released; see
+    # tests/test_social_gate_export.py.
+    return mock.patch.object(so._gate, "export_release_problems", return_value=[])
+
+
 def test_export_writes_images_and_posts_and_calls_no_zernio():
     puts = []
-    with mock.patch.object(so, "_put", side_effect=lambda p, r, m, t: puts.append(p)):
+    with _released(), mock.patch.object(so, "_put", side_effect=lambda p, r, m, t: puts.append(p)):
         r = so.export("agentempire", "Agent Empire", "week-of-2026-09-07",
                       _items(), "tok", images={"p1.png": b"\x89PNG"})
     assert r["ok"] and r["posts"] == 2
@@ -47,10 +54,10 @@ def test_export_writes_images_and_posts_and_calls_no_zernio():
 
 def test_a_failed_commit_raises_rather_than_reporting_a_written_pack():
     bad = mock.Mock(ok=False, status_code=422, text="nope")
-    with mock.patch.object(so.requests, "get", return_value=mock.Mock(ok=False)), \
+    with _released(), mock.patch.object(so.requests, "get", return_value=mock.Mock(ok=False)), \
          mock.patch.object(so.requests, "put", return_value=bad):
         with pytest.raises(RuntimeError, match="outbox commit"):
-            so.export("wd", "WD", "l", _items(), "tok")
+            so.export("wd", "WD", "l", _items(), "tok", images={"p1.png": b"\x89PNG"})
 
 
 # ------------------------------------------------------------- item building
@@ -77,34 +84,46 @@ def test_x_length_guard_is_kept_because_a_long_post_breaks_by_hand_too():
 
 
 # ------------------------------------------------- the engine seams spend nothing
-def test_weekly_engine_export_makes_no_zernio_call_at_all():
+def test_weekly_engine_export_makes_no_zernio_call_at_all(gate_fakes):
+    """Approval gate step 2: the engine writes one packet per item for Iris and
+    Michael, with the reviewed image bound by SHA-256, and calls nothing else. The
+    pack is written later, only when every item is approved."""
+    from services import social_gate_fingerprint as F
+    from services import social_gate_store as st
     from services import studio_social_engine as e
     cfg = {**_CFG, "social_mode": "export", "zernio_profile": "Agent Empire"}
     produced = {"kept": _POSTS, "media_bytes": {"p1": b"\x89PNG"}, "dropped": [], "stamps": []}
     with mock.patch.object(e, "resolve_accounts") as racc, \
          mock.patch.object(e, "_upload_media") as up, \
          mock.patch.object(e, "run_social_load") as load, \
-         mock.patch("services.social_outbox.export",
-                    return_value={"folder": "social_outbox/agentempire/week-of-2026-09-07",
-                                  "files": [], "posts": 2, "ok": True}) as exp, \
-         mock.patch.dict("os.environ", {"SLIPSTREAM_GH_TOKEN": "tok"}):
+         mock.patch("services.social_outbox.export") as exp:
         r = e.schedule_brand(cfg, produced, "2026-09-07", [], [], "cid", commit=True)
-    assert r["exported"] and not r["held"]
+    assert r["drafted"] == 2 and not r["held"]
     racc.assert_not_called()      # no account lookup
     up.assert_not_called()        # no media upload  <- the actual spend
     load.assert_not_called()      # no schedule
-    assert exp.call_args.kwargs["images"] == {"p1.png": b"\x89PNG"}
+    exp.assert_not_called()       # no pack until every item is approved
+    for path in r["packets"]:
+        li = st.load_item(path)
+        assert li.image_shas == [F.sha256_hex(b"\x89PNG")]
 
 
-def test_weekly_engine_holds_loudly_when_the_token_is_missing():
+def test_weekly_engine_holds_loudly_when_the_token_is_missing(gate_fakes, monkeypatch):
+    from services import social_gate_store as st
     from services import studio_social_engine as e
     cfg = {**_CFG, "social_mode": "export", "zernio_profile": "Agent Empire"}
     produced = {"kept": _POSTS, "media_bytes": {}, "dropped": [], "stamps": []}
-    with mock.patch.dict("os.environ", {"SLIPSTREAM_GH_TOKEN": "", "GITHUB_TOKEN": ""}), \
+    monkeypatch.setattr(st, "_gh_write", gate_fakes.real_gh_write)   # the real writer
+    net = []
+    monkeypatch.setattr(st.requests, "get", lambda *a, **k: net.append(a))
+    monkeypatch.setattr(st.requests, "put", lambda *a, **k: net.append(a))
+    with mock.patch.dict("os.environ", {"SLIPSTREAM_GH_TOKEN": "", "GITHUB_TOKEN": "",
+                                        "GITHUB_TOKEN_TELEMETRY": ""}), \
          mock.patch.object(e, "run_social_load") as load:
-        r = e.schedule_brand(cfg, produced, "2026-09-07", [], [], "cid", commit=True)
-    # Fails CLOSED: a pack that cannot be written must not look like a clean run.
-    assert r["held"] and "NOT written" in r["reason"]
+        # Fails CLOSED: a packet that cannot be written must not look like a clean run.
+        with pytest.raises(RuntimeError, match="NOT written"):
+            e.schedule_brand(cfg, produced, "2026-09-07", [], [], "cid", commit=True)
+    assert net == []
     load.assert_not_called()
 
 
@@ -116,7 +135,8 @@ def test_blog_engine_export_skips_the_loader():
     post = {"social": {"facebook": "fb copy", "instagram": "ig copy"}}
     with mock.patch("services.social_load_service.run_social_load") as load, \
          mock.patch("services.social_outbox.export",
-                    return_value={"folder": "f", "files": [], "posts": 2, "ok": True}) as exp, \
+                    return_value={"folder": "f", "files": [], "posts": 2, "ok": True,
+                                  "released": True}) as exp, \
          mock.patch.dict("os.environ", {"SLIPSTREAM_GH_TOKEN": "tok"}):
         r = s._distribute_social(cfg, post, "my-slug", "https://bookd.cx/blog/my-slug")
     assert r["ok"] and r["exported"]

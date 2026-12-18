@@ -1,7 +1,9 @@
 """The Concierge — AI-native DM/chat responder (deliverable 152).
 
 Chatwoot Agent Bot webhook -> this brain -> reply via Chatwoot API.
-SHADOW MODE by default: logs + drafts, sends nothing, until CONCIERGE_LIVE=1.
+SHADOW MODE by default: logs + drafts, sends nothing. APPROVAL GATE (step 1, R11):
+even with CONCIERGE_LIVE=1 no reply is sent on either road (Chatwoot or Zernio);
+LIVE now only allows the human handoff (opening the conversation to a person).
 Brain rules: per-brand voice, wired-CTA registry ONLY, no pricing, no em-dashes,
 hot-thread handoff (conversation opened to human inbox) on qualification signal.
 """
@@ -67,11 +69,14 @@ def _claude(system, user):
     return "\n".join(texts).strip()
 
 def _send(account_id, conversation_id, text):
-    r = requests.post(f"{CHATWOOT_URL}/api/v1/accounts/{account_id}/conversations/{conversation_id}/messages",
-        timeout=15, headers={"api_access_token": BOT_TOKEN}, json={"content": text})
-    if r.status_code >= 300:
-        logging.error("[concierge] chatwoot send FAILED %s: %s", r.status_code, r.text[:200])
-    return r.status_code
+    """APPROVAL GATE (step 1, R11; TP ruling Dec 15): a Chatwoot DM reply is public
+    words under a brand, so it waits for Michael like a post. This refuses to send
+    under ANY setting, CONCIERGE_LIVE included, and makes no HTTP call. The draft
+    stays in the receipt log. How Michael approves a DM draft is a step 2 design
+    question; until then this fails closed, like the Zernio DM path."""
+    logging.warning("[concierge] chatwoot reply HELD by the approval gate, nothing sent "
+                    "acct=%s conv=%s", account_id, conversation_id)
+    return 403
 
 def _handoff(account_id, conversation_id):
     requests.post(f"{CHATWOOT_URL}/api/v1/accounts/{account_id}/conversations/{conversation_id}/toggle_status",
@@ -116,7 +121,8 @@ def handle_webhook(payload: dict) -> dict:
                "in": text[:120], "reply": (reply or "")[:200]}
     logging.info("[concierge] %s", json.dumps(receipt))
     if LIVE and account_id and conv_id and (brand not in BRAND_HOLD):
-        if reply and not hot: _send(account_id, conv_id, reply)   # HOT -> suppress auto-reply
+        if reply and not hot:                                      # HOT -> suppress auto-reply
+            receipt["send_status"] = _send(account_id, conv_id, reply)  # gate: always 403
         if hot: _handoff(account_id, conv_id)
     return receipt
 
@@ -133,12 +139,21 @@ ZERNIO_ACCOUNT_BRANDS = json.loads(os.getenv("CONCIERGE_ZERNIO_ACCOUNT_BRANDS") 
 }))
 
 def _zernio_send(conversation_id: str, text: str, account_id: str) -> int:
+    """APPROVAL GATE (step 1, R11): a DM reply is public words under a brand, so
+    it waits for Michael like a post. The lock (tools/zernio_lock.py) refuses this
+    call whatever CONCIERGE_LIVE says, and nothing is sent. The draft stays in the
+    receipt log. How Michael approves a DM draft is a step 2 design question."""
     from tools.zernio import _zernio_request
+    from tools.zernio_lock import ZernioLockRefused
     try:
         r = _zernio_request("POST", f"/inbox/conversations/{conversation_id}/messages",
                             {"message": text, "accountId": account_id})
         logging.info("[concierge] zernio send OK conv=%s", conversation_id)
         return 200 if r else 500
+    except ZernioLockRefused as e:
+        logging.warning("[concierge] reply HELD by the approval gate, nothing sent "
+                        "conv=%s: %s", conversation_id, e.reason)
+        return 403
     except Exception:
         logging.exception("[concierge] ZERNIO SEND FAILED conv=%s acct=%s", conversation_id, account_id)
         return 500
@@ -203,5 +218,40 @@ def handle_zernio(payload: dict) -> dict:
                "in": text[:120], "reply": (reply or "")[:200]}
     logging.info("[concierge] %s", json.dumps(receipt))
     if LIVE and reply and not hot and conv_id and (brand not in BRAND_HOLD):
-        _zernio_send(conv_id, reply, acct)
+        # APPROVAL GATE, step 2: the reply is a DRAFT for Michael, never a send. It
+        # goes out only after he approves it on the approval page, and only if no
+        # new message came in on the thread since (social_gate_release).
+        receipt["draft"] = _draft_reply_packet(brand, msg, conv_id, acct, text, reply)
     return receipt
+
+
+def _draft_reply_packet(brand, msg: dict, conv_id, acct: str, text: str, reply: str) -> str:
+    """Write the DM reply draft as an approval-gate packet and run the DM text
+    rules at once (TP ruling 6: the fast path). Returns a short status."""
+    from datetime import datetime, timezone
+    from services import social_gate_push as push
+    from services.social_gate_store import week_of, write_packet
+    mid = msg.get("id") or msg.get("_id") or msg.get("messageId")
+    if not mid:
+        logging.warning("[concierge] no message id; reply draft not written conv=%s", conv_id)
+        return "not drafted: no message id"
+    safe = lambda v: re.sub(r"[^A-Za-z0-9_-]", "-", str(v or ""))[:60]  # noqa: E731
+    now = datetime.now(timezone.utc)
+    try:
+        path = write_packet({
+            "item_id": f"dm-{safe(conv_id)}-{safe(mid)}", "road": "reply",
+            "brand": safe(brand) or "unknown", "brand_display": str(brand or ""),
+            "week": week_of(now.date()),
+            "reply": {"kind": "dm", "platform": str(msg.get("platform") or ""),
+                      "account_id": acct, "thread_id": str(conv_id), "in_reply_to": str(mid),
+                      "inbound_text": text, "message": reply,
+                      "created_at": now.isoformat(timespec="seconds")}})
+    except Exception as e:
+        logging.error("[concierge] reply draft NOT written conv=%s: %s", conv_id, type(e).__name__)
+        return "not drafted: write failed"
+    try:
+        push.maybe_push(now, 1)
+    except Exception as e:
+        logging.warning("[concierge] DM push check failed: %s", type(e).__name__)
+    logging.info("[concierge] reply drafted for approval conv=%s", conv_id)
+    return "drafted: " + path.rsplit("/", 1)[-1]

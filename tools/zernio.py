@@ -3,6 +3,11 @@ tools/zernio.py — Zernio Social Media API Integration for Paperclip
 Unified multi-platform social posting (14+ networks) via single API.
 Supports Twitter/X, Instagram, Facebook, LinkedIn, TikTok, YouTube, Pinterest,
 Reddit, Bluesky, Threads, Google Business, Telegram, Snapchat, WhatsApp.
+
+Every call goes through tools/zernio_lock.py, the approval gate's lock. This
+module holds no Zernio host and sends nothing itself. Posts are created only as
+pending_approval, and only with a complete gate record; publish now, updates,
+deletes, approvals and replies are refused by the lock.
 """
 
 import os
@@ -10,11 +15,10 @@ import logging
 import re
 from typing import Optional, List, Dict, Any
 from datetime import datetime
-import requests
 from services.errors import ServiceCallError, ServiceError
+from tools import zernio_lock
 
-# Zernio API Configuration
-ZERNIO_BASE_URL = "https://zernio.com/api/v1"
+# Zernio API Configuration (the host lives only in tools/zernio_lock.py)
 ZERNIO_API_KEY = os.getenv("ZERNIO_API_KEY", "").strip()
 
 # Platform mapping: Paperclip names → Zernio platform identifiers
@@ -88,6 +92,7 @@ def use_api_key(key: Optional[str]) -> None:
     sufficient for the request layer to pick up the switch."""
     global ZERNIO_API_KEY
     ZERNIO_API_KEY = (key or os.getenv("ZERNIO_API_KEY", "")).strip()
+    zernio_lock.use_api_key(key)
 
 
 _TCO_LEN = 23  # X replaces every URL with a t.co link of this fixed length
@@ -113,78 +118,16 @@ def _zernio_request(
     timeout: int = 30,
 ) -> Dict[str, Any]:
     """
-    Make authenticated request to Zernio API.
-    
-    Args:
-        method: HTTP method (GET, POST, PUT, DELETE)
-        endpoint: API endpoint path (e.g., '/posts')
-        data: Request body for POST/PUT requests
-        timeout: Request timeout in seconds
-        
-    Returns:
-        JSON response from Zernio API
-        
+    Make an authenticated request to the Zernio API, through the lock.
+
+    Every call is decided by the lock first (tools/zernio_lock.py). A call
+    that is not on its allow-list raises ZernioLockRefused and sends nothing.
+
     Raises:
+        ZernioLockRefused: the approval gate refused the call (nothing sent)
         ServiceCallError: On API failure or authentication error
     """
-    operation = f"{method} {endpoint}"
-
-    if not ZERNIO_API_KEY:
-        raise _zernio_service_error(
-            operation,
-            "Zernio API key not configured. Set ZERNIO_API_KEY environment variable.",
-        )
-
-    url = f"{ZERNIO_BASE_URL}{endpoint}"
-    headers = {
-        "Authorization": f"Bearer {ZERNIO_API_KEY}",
-        "Content-Type": "application/json",
-    }
-
-    try:
-        if method == "GET":
-            response = requests.get(url, headers=headers, timeout=timeout)
-        elif method == "POST":
-            response = requests.post(url, json=data, headers=headers, timeout=timeout)
-        elif method == "PUT":
-            response = requests.put(url, json=data, headers=headers, timeout=timeout)
-        elif method == "DELETE":
-            response = requests.delete(url, headers=headers, timeout=timeout)
-        else:
-            raise ValueError(f"Unsupported HTTP method: {method}")
-
-        response.raise_for_status()
-        return response.json() if response.text else {}
-
-    except requests.exceptions.HTTPError as e:
-        status_code = e.response.status_code
-        error_body = e.response.text
-        if status_code == 401:
-            raise _zernio_service_error(
-                operation,
-                "Zernio authentication failed. Check ZERNIO_API_KEY.",
-                status_code=status_code,
-            )
-        elif status_code == 429:
-            raise _zernio_service_error(
-                operation,
-                "Zernio rate limit exceeded. Try again later.",
-                status_code=status_code,
-                retryable=True,
-            )
-        else:
-            raise _zernio_service_error(
-                operation,
-                f"Zernio API error ({status_code}): {error_body}",
-                status_code=status_code,
-                retryable=status_code >= 500,
-            )
-    except requests.exceptions.RequestException as e:
-        raise _zernio_service_error(
-            operation,
-            f"Zernio API request failed: {e}",
-            retryable=True,
-        )
+    return zernio_lock.call(method, endpoint, data, timeout=timeout)
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -213,44 +156,9 @@ def upload_media_to_zernio(
     Raises:
         ServiceCallError on any failure
     """
-    # Step 1: Request presigned upload URL
-    presign_resp = _zernio_request(
-        "POST",
-        "/media/presign",
-        {"filename": filename, "contentType": mime_type},
-    )
-
-    upload_url = presign_resp.get("uploadUrl")
-    public_url = presign_resp.get("publicUrl")
-
-    if not upload_url or not public_url:
-        raise _zernio_service_error(
-            "media_presign",
-            "Zernio presign response missing uploadUrl or publicUrl",
-            status_code=200,
-            retryable=False,
-            details={"response": presign_resp},
-        )
-
-    # Step 2: PUT binary directly to presigned URL (no auth header)
-    try:
-        put_resp = requests.put(
-            upload_url,
-            data=file_bytes,
-            headers={"Content-Type": mime_type},
-            timeout=60,
-        )
-        put_resp.raise_for_status()
-    except requests.exceptions.RequestException as e:
-        raise _zernio_service_error(
-            "media_upload",
-            f"Failed to PUT media to presigned URL: {e}",
-            retryable=True,
-        )
-
-    logging.info(f"[Zernio] Media uploaded: {public_url} ({len(file_bytes)} bytes)")
-    return public_url
-
+    # The lock does both steps: POST /media/presign, then the PUT of the bytes
+    # to the uploadUrl that presign returned (and nowhere else).
+    return zernio_lock.upload_media(file_bytes, filename, mime_type)
 
 # ────────────────────────────────────────────────────────────────────────────
 # Profile Management
@@ -515,7 +423,9 @@ def publish_to_zernio(
         post_data["scheduledFor"] = scheduled_for
         post_data["timezone"] = timezone
 
-    raw = _zernio_request("POST", "/posts", post_data)
+    # publishNow is passed through, not dropped: the lock REFUSES it (R3), so a
+    # caller asking to publish now gets a clear refusal, never a quiet change.
+    raw = zernio_lock.create_post(post_data)
 
     # Zernio wraps the created post under a "post" key:
     #   {"post": {"_id": ..., "status": ..., "platforms": [...]}}
@@ -574,7 +484,9 @@ def create_zernio_draft(
             media_items.append({"url": url, "type": media_type})
         post_data["mediaItems"] = media_items
 
-    result = _zernio_request("POST", "/posts", post_data)
+    # Through the lock like every create: pending_approval with a gate record,
+    # or refused.
+    result = zernio_lock.create_post(post_data)
     logging.info(f"[Zernio] Draft created: {result.get('_id')}")
     return result
 
@@ -591,21 +503,23 @@ def update_zernio_post(
     if scheduled_for:
         update_data["scheduledFor"] = scheduled_for
 
-    result = _zernio_request("PUT", f"/posts/{post_id}", update_data)
+    # Refused by the lock: updates are not on the allow-list (R3, K3).
+    result = zernio_lock.update_post(post_id, update_data)
     logging.info(f"[Zernio] Post updated: {post_id}")
     return result
 
 
 def delete_zernio_post(post_id: str) -> bool:
     """Delete a draft or scheduled post."""
-    _zernio_request("DELETE", f"/posts/{post_id}")
+    # Refused by the lock: deletes are not on the allow-list.
+    zernio_lock.delete_post(post_id)
     logging.info(f"[Zernio] Post deleted: {post_id}")
     return True
 
 
 def get_zernio_post(post_id: str) -> Dict[str, Any]:
     """Get details for a specific post."""
-    return _zernio_request("GET", f"/posts/{post_id}")
+    return zernio_lock.get_post(post_id)
 
 
 def list_zernio_posts(
@@ -624,11 +538,7 @@ def list_zernio_posts(
     Returns:
         List of post objects
     """
-    endpoint = "/posts"
-    if profile_id:
-        endpoint = f"/profiles/{profile_id}/posts"
-
-    result = _zernio_request("GET", f"{endpoint}?limit={limit}")
+    result = zernio_lock.list_posts(profile_id=profile_id, limit=limit)
     posts = result.get("posts", [])
 
     if status:
@@ -760,6 +670,11 @@ def publish_content_piece_to_zernio(
 # So these are guarded: they raise unless ZERNIO_REPLY_VERIFIED=1 is explicitly set,
 # AND the classifier's own _AUTO_SEND_WIRED switch must be flipped by Sonar. Confirm
 # the path + payload against Zernio docs (or one manual test reply) before enabling.
+#
+# APPROVAL GATE (step 1, R11): even with ZERNIO_REPLY_VERIFIED=1 these send
+# nothing. A reply is public words under a brand, so it waits for Michael like a
+# post. The lock (tools/zernio_lock.py) refuses every reply call itself; how
+# Michael approves a reply draft is a step 2 design question.
 _REPLY_VERIFIED = os.getenv("ZERNIO_REPLY_VERIFIED", "").strip() == "1"
 
 

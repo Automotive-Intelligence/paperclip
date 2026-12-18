@@ -3167,6 +3167,45 @@ scheduler.add_job(_run_linkedin_comments_to_twenty, IntervalTrigger(minutes=30, 
     replace_existing=True, misfire_grace_time=900, max_instances=1, coalesce=True)
 
 
+# Studio Social approval gate, step 2. The checker (R8) every 15 min: lists Zernio
+# profiles live, pulls back to draft any scheduled post with no verified approval
+# for what Zernio holds (dashboard approvals included), reports live ones. The tick
+# every 5 min: Iris labels, submits Zernio items as pending_approval, releases
+# packs whose items are all approved, expires DM drafts after 24h, and runs the
+# DM text rules. Neither has an off switch: the gate has no setting that opens it.
+# See services/social_gate_checker.py and services/social_gate_release.py.
+def _run_social_gate_checker():
+    try:
+        from services.social_gate_checker import run_checker
+        summary = run_checker()
+        if not summary.get("ok") or summary.get("pulled_back") or summary.get("live_unproven"):
+            logging.warning(f"[social-gate] checker: ok={summary.get('ok')} "
+                            f"profiles={summary.get('profiles_read')} "
+                            f"pulled_back={len(summary.get('pulled_back') or [])} "
+                            f"live_unproven={len(summary.get('live_unproven') or [])} "
+                            f"failures={summary.get('failures')}")
+    except Exception as e:
+        logging.error(f"[social-gate] checker failed: {type(e).__name__}: {e}")
+
+scheduler.add_job(_run_social_gate_checker, IntervalTrigger(minutes=15, timezone=CST),
+    id="social_gate_checker_15m", name="Social Gate Checker (R8), every 15 min",
+    replace_existing=True, misfire_grace_time=600, max_instances=1, coalesce=True)
+
+
+def _run_social_gate_tick():
+    try:
+        from services.social_gate_release import run_gate_tick
+        summary = run_gate_tick()
+        if not summary.get("ok") or summary.get("submitted") or summary.get("released"):
+            logging.info(f"[social-gate] tick: {summary}")
+    except Exception as e:
+        logging.error(f"[social-gate] tick failed: {type(e).__name__}: {e}")
+
+scheduler.add_job(_run_social_gate_tick, IntervalTrigger(minutes=5, timezone=CST),
+    id="social_gate_tick_5m", name="Social Gate Tick, every 5 min",
+    replace_existing=True, misfire_grace_time=300, max_instances=1, coalesce=True)
+
+
 # ACCOUNTING: Finance Sentinel Phase 1 (OpenRouter only). Approved by Michael
 # 2026-12-06 (Decision 3). Read-only, no LLM calls; one line per anomaly into
 # the CEO Brief "Needs you" list. 6:45 CT so it lands before the 7:00 Brief.
@@ -4869,6 +4908,18 @@ class DashboardBasicAuthMiddleware(BaseHTTPMiddleware):
 
 
 app.add_middleware(DashboardBasicAuthMiddleware)
+
+
+# ── Studio Social approval gate, step 2: the approval page ─────────────────────
+# approve.automotiveintelligence.io serves ONLY the /gate routes ("/" is the page),
+# and the /gate routes are 404 on every other host, Railway's *.up.railway.app
+# included. The host is read from the Host header only. ApprovalHostIsolation is
+# added LAST so it runs FIRST, before any other middleware or route.
+# See services/social_gate_page.py.
+from services.social_gate_page import ApprovalHostIsolation as _GateHostIsolation  # noqa: E402
+from services.social_gate_page import router as _social_gate_router  # noqa: E402
+app.include_router(_social_gate_router)
+app.add_middleware(_GateHostIsolation)
 
 
 # ── Auth ─────────────────────────────────────────────────────────────────────
@@ -10220,6 +10271,10 @@ async def postal_inbox_mark_read(
 # write tools — so nothing here posts to a live audience without the 4-gate
 # check. Drafts land in Zernio for review; the human/gate promotes to publish.
 def _social_http_error(e: Exception) -> HTTPException:
+    from tools.zernio_lock import ZernioLockRefused
+    if isinstance(e, ZernioLockRefused):
+        # The approval gate refused the call; nothing was sent to Zernio.
+        return HTTPException(status_code=403, detail=str(e))
     if isinstance(e, ValueError):
         return HTTPException(status_code=400, detail=str(e))
     return HTTPException(status_code=502, detail=f"social tool error: {type(e).__name__}: {e}")

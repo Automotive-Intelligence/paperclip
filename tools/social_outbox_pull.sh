@@ -17,8 +17,17 @@ STAMP="$DEST/.last-sync"
 cd "$REPO" || exit 1
 git fetch -q origin main || exit 1
 mkdir -p "$DEST"
-# Extract straight from the fetched ref. --strip-components drops the
+# Extract into a private staging folder first. --strip-components drops the
 # social_outbox/ prefix so brands sit at the top of the folder.
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
 git archive origin/main social_outbox 2>/dev/null \
-  | tar -x -m -C "$DEST" --strip-components=1 || exit 1
+  | tar -x -m -C "$STAGE" --strip-components=1 || exit 1
+# Approval gate (step 2, D3): every pack's items are fingerprinted again against
+# its MANIFEST.json; only packs that match reach the folder Michael opens.
+# Refused packs are listed in $DEST/.refused.
+VERIFY="$(cd "$(dirname "$0")" && pwd)/social_outbox_verify.py"
+python3 "$VERIFY" "$STAGE" "$DEST"
+rc=$?
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then exit 1; fi
 date "+%Y-%m-%d %H:%M %Z" > "$STAMP"

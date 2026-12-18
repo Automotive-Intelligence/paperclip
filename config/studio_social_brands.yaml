@@ -11,8 +11,15 @@
 # per day is exactly its ceiling and never self-collides. Do NOT push this above 7:
 # a second same-day post per platform would be dropped as a queue conflict anyway.
 #
+# APPROVAL GATE (Dec 2026, step 1): every brand is gated, in code, with no list
+# of gated brands and no setting here that opens it. Nothing in this file (not
+# enabled, social_mode, approval, or any other key) decides whether the gate
+# applies. Posts reach Zernio only as pending_approval with a complete gate
+# record (tools/zernio_lock.py); export packs are written only once released
+# (services/social_outbox.py).
+#
 # enabled: false keeps a brand OUT of an engine run entirely (not connected /
-# held). Connectivity is ALSO re-checked live against Zernio at run time (the
+# held). enabled decides whether the engine DRAFTS a brand, nothing more (R10). Connectivity is ALSO re-checked live against Zernio at run time (the
 # live check overrides this file, same as the laptop engine's STEP 2); a brand
 # with no live account for a platform is skipped for that platform, never forced.
 #
@@ -43,10 +50,14 @@ brands:
       - "book a free AI diagnostic call at https://automotiveintelligence.io/diagnostic-call"
       - "run the free AI Reality Check at https://automotiveintelligence.io/ai-reality-check"
   ai_phone_guy:
+    # OFF 2026-12-15 (TP ruling 11, Studio Social approval gate): AI Phone Guy was
+    # CUT on Dec 10 (Dan Martell foundation: one offer, Agent Driveway). Its social
+    # posting stops here, in the same merge as the gate. Turning it back on is
+    # Michael's yes.
     display_name: "The AI Phone Guy"
     business_key: aiphoneguy
     zernio_profile: "AI Phone Guy"
-    enabled: true
+    enabled: false
     posts_per_run: 7   # daily Mon-Sun
     platforms: ["facebook", "instagram"]   # only FB+IG connected (live check confirms)
     voice: "plainspoken, trade-savvy, anti-hype, for home-service owners (HVAC, plumbing, electrical)"

@@ -1,7 +1,9 @@
 """tools/social_load.py — THE one social loader (file 121, Phase 1: The Pipe).
 
-Every scheduled social post rides through load_jobs(): Zernio for own brands,
-Buffer DRAFTS for P&P (the draft is the client gate). Guarantees:
+Every scheduled social post rides through load_jobs() to Zernio, through the
+approval gate's lock (tools/zernio_lock.py). The Buffer rail (P&P drafts) was
+removed in Dec 2026 (approval gate step 1, R7): Paper & Purpose is dead, and a
+rail outside the lock is a way around the gate. Guarantees:
   * DRY-RUN by default; commit is explicit.
   * Queue guard: refuses a post when the rail already has one for the same
     brand+platform+day (override: allow_stack=True).
@@ -172,8 +174,8 @@ class MediaUnreachableError(RuntimeError):
 
     Zernio fetches media only at PUBLISH time (days after we schedule), so an
     external URL that 404s by then fails the post silently. We re-host every
-    non-media.zernio.com URL onto Zernio's CDN up front. If a source can't be
-    fetched, rehost_media_urls raises THIS (carrying the offending .url and
+    URL not already on Zernio's media host onto Zernio's CDN up front. If a
+    source can't be fetched, rehost_media_urls raises THIS (carrying the offending .url and
     .content_id). load_jobs catches it and SKIPS-AND-FLAGS only that one job —
     it no longer aborts the whole batch — so every reachable job still schedules.
     (3 WD posts failed this way: agency-pricing-hero.png.)"""
@@ -212,7 +214,10 @@ def load_config() -> dict:
 def route_for_brand(brand: str, cfg: Optional[dict] = None) -> str:
     b = canonical_brand(brand)
     if b == "paperandpurpose":
-        return "buffer"
+        # The Buffer rail was removed (approval gate step 1, R7). P&P has no rail,
+        # so its posts are held, never posted.
+        raise NoRailError("Paper & Purpose has no rail: the Buffer rail was removed "
+                          "(approval gate step 1, R7).")
     # Book'd ("book'd" and "bookd" both canonicalize to "bookd") now rides the
     # zernio rail like every other brand: it is directly connected under our
     # (salesdroid) Zernio key as the profile "Bookd" (id 6a668d6c6551027c8175f883).
@@ -295,7 +300,7 @@ def _default_media_upload(file_bytes: bytes, filename: str, mime_type: str) -> s
     """Push bytes to Zernio's CDN, returning a persistent media.zernio.com URL.
 
     Same helper studio_publish.py / services.social_pipeline already use. Lazy
-    import so Zernio-free (buffer-only) runs never load it."""
+    import keeps module import light."""
     from tools.zernio import upload_media_to_zernio
     return upload_media_to_zernio(file_bytes=file_bytes, filename=filename,
                                   mime_type=mime_type)
@@ -334,7 +339,7 @@ def rehost_media_urls(media_urls: List[str], *, content_id: str, brand: str,
 @dataclass
 class PostJob:
     brand: str
-    platform: str            # zernio id ("twitter") or buffer service ("instagram")
+    platform: str            # zernio id ("twitter")
     content: str
     scheduled_for: str       # local ISO "YYYY-MM-DDTHH:MM:SS"
     content_id: str
@@ -342,32 +347,63 @@ class PostJob:
     tz: str = "America/Chicago"
     media_urls: List[str] = field(default_factory=list)
     account_id: Optional[str] = None      # zernio account; resolved by the caller
-    business_key: str = ""                # buffer lane (e.g. "paperandpurpose")
+    business_key: str = ""                # kept for job-file compatibility; unused
     platform_specific_data: Optional[dict] = None  # e.g. googlebusiness callToAction
 
 
+def final_content(job: "PostJob", brand: str, i: int) -> str:
+    """The words exactly as they will be sent: links tagged, or stripped on no-tap
+    platforms. The approval gate fingerprints THESE words (F7: no tracking tag is
+    added after the packet is written)."""
+    if job.platform in NO_TAP_PLATFORMS:
+        # IG/TikTok captions cannot carry a tappable link; strip instead of
+        # tag. The registry row still records utm_campaign, so the
+        # scoreboard join keeps working at bio-link granularity.
+        return strip_links_for_no_tap(job.content)
+    return tag_links(job.content, job.platform, brand, job.content_id,
+                     job.entry_point, str(i))
+
+
+def final_platform_data(job: "PostJob", brand: str, i: int) -> Optional[dict]:
+    """platformSpecificData exactly as it will be sent. GBP (and friends): the
+    callToAction button is the post's only tappable surface, so its URL is
+    UTM-tagged like a content link; so are links in the first comment."""
+    psd = job.platform_specific_data
+    if psd and isinstance(psd.get("callToAction"), dict) and psd["callToAction"].get("url"):
+        psd = json.loads(json.dumps(psd))
+        psd["callToAction"]["url"] = add_utm(
+            psd["callToAction"]["url"], job.platform, brand,
+            job.content_id, job.entry_point, str(i))
+    if psd and isinstance(psd.get("firstComment"), str) and psd["firstComment"]:
+        psd = json.loads(json.dumps(psd))
+        psd["firstComment"] = tag_links(psd["firstComment"], job.platform, brand,
+                                        job.content_id, job.entry_point, str(i))
+    return psd or None
+
+
+def final_zernio_body(job: "PostJob", i: int) -> Dict[str, Any]:
+    """The Zernio create body for one job (index i in its batch), exactly as the
+    lock will send it, minus mediaItems (the gate adds those from the bytes it
+    uploads). This is what the engine writes into the item's packet."""
+    brand = canonical_brand(job.brand)
+    platform: Dict[str, Any] = {"platform": job.platform, "accountId": job.account_id}
+    psd = final_platform_data(job, brand, i)
+    if psd:
+        platform["platformSpecificData"] = psd
+    return {"content": final_content(job, brand, i).strip(), "platforms": [platform],
+            "scheduledFor": job.scheduled_for, "timezone": job.tz}
+
+
 def _real_rails() -> Dict[str, Any]:
-    """Late imports so tests never touch the network or need API keys.
-
-    The Buffer rail (P&P only) pulls in crewai via tools.buffer. Import it
-    lazily, on first buffer use, so Zernio-routed brands (AvI / AIPG / WD)
-    can run the loader in a crewai-free environment (e.g. the blog engine's
-    image venv). Zernio needs only requests, which is always present."""
+    """Late imports so tests never touch the network or need API keys. Every
+    Zernio call goes through the approval gate's lock (tools/zernio_lock.py)."""
     from tools.zernio import list_zernio_posts, publish_to_zernio
-
-    def _buffer():
-        from tools.buffer import buffer_create_draft_post, buffer_list_posts
-        return buffer_create_draft_post, buffer_list_posts
 
     return {
         "zernio_list": list_zernio_posts,
         "zernio_publish": lambda **kw: publish_to_zernio(**kw),
         "media_fetch": _default_media_fetch,
         "media_upload": _default_media_upload,
-        "buffer_list": lambda channel_id: json.loads(
-            _buffer()[1].func(channel_id, "draft", 50) or "[]"),
-        "buffer_draft": lambda business_key, text, media_csv:
-            _buffer()[0].func(business_key, text, media_csv, ""),
     }
 
 
@@ -399,14 +435,7 @@ def load_jobs(jobs: List["PostJob"], commit: bool = False, allow_stack: bool = F
             results.append({"job": job, "action": "blocked", "detail": str(e)})
             continue
 
-        if job.platform in NO_TAP_PLATFORMS:
-            # IG/TikTok captions cannot carry a tappable link; strip instead of
-            # tag. The registry row below still records utm_campaign, so the
-            # scoreboard join keeps working at bio-link granularity.
-            content = strip_links_for_no_tap(job.content)
-        else:
-            content = tag_links(job.content, job.platform, brand, job.content_id,
-                                job.entry_point, str(i))
+        content = final_content(job, brand, i)
         tlen = tweet_length(content)
         if job.platform == "twitter" and tlen > 280:
             results.append({"job": job, "action": "too_long",
@@ -470,22 +499,25 @@ def load_jobs(jobs: List["PostJob"], commit: bool = False, allow_stack: bool = F
             # GBP (and friends): the callToAction button is the post's only
             # tappable surface, so UTM-tag its URL exactly like a content link
             # would be — the registry row's utm_campaign join depends on it.
-            psd = job.platform_specific_data
-            if psd and isinstance(psd.get("callToAction"), dict) and psd["callToAction"].get("url"):
-                psd = json.loads(json.dumps(psd))
-                psd["callToAction"]["url"] = add_utm(
-                    psd["callToAction"]["url"], job.platform, brand,
-                    job.content_id, job.entry_point, str(i))
-            if psd and isinstance(psd.get("firstComment"), str) and psd["firstComment"]:
-                psd = json.loads(json.dumps(psd))
-                psd["firstComment"] = tag_links(psd["firstComment"], job.platform, brand,
-                                                job.content_id, job.entry_point, str(i))
+            psd = final_platform_data(job, brand, i)
             extra = {"platform_specific_data": psd} if psd else {}
-            res = r["zernio_publish"](content=content, platforms=[job.platform],
-                                      account_ids=[job.account_id] if job.account_id else None,
-                                      scheduled_for=job.scheduled_for,
-                                      media_urls=media_urls or None, timezone=job.tz,
-                                      **extra)
+            from tools.zernio_lock import ZernioLockRefused
+            try:
+                res = r["zernio_publish"](content=content, platforms=[job.platform],
+                                          account_ids=[job.account_id] if job.account_id else None,
+                                          scheduled_for=job.scheduled_for,
+                                          media_urls=media_urls or None, timezone=job.tz,
+                                          **extra)
+            except ZernioLockRefused as e:
+                # The approval gate refused this post (no gate record, publish now,
+                # a past slot...). Nothing was sent. Hold THIS job, loudly, and
+                # keep going; a held job is never counted as scheduled.
+                logger.warning("[social_load] HELD BY GATE %s/%s content_id=%s: %s",
+                               brand, job.platform, job.content_id, e.reason)
+                results.append({"job": job, "action": "held_by_gate",
+                                "detail": {"reason": e.reason, "content_id": job.content_id,
+                                           "platform": job.platform, "brand": brand}})
+                continue
             append_registry({"brand": brand, "rail": "zernio", "platform": job.platform,
                              "account_id": job.account_id, "post_id": res.get("_id"),
                              "scheduled_for": job.scheduled_for, "tz": job.tz,
@@ -494,30 +526,9 @@ def load_jobs(jobs: List["PostJob"], commit: bool = False, allow_stack: bool = F
                              "entry_point": job.entry_point,
                              "media_url": (media_urls or [None])[0]})
             results.append({"job": job, "action": "scheduled", "detail": res})
-        else:  # buffer drafts (P&P and future clients); the draft IS the client gate
-            if not commit:
-                results.append({"job": job, "action": "dry-run", "detail": "buffer draft"})
-                continue
-            raw = r["buffer_draft"](job.business_key or brand, content,
-                                    ",".join(job.media_urls))
-            try:
-                out = json.loads(raw)
-            except ValueError:
-                results.append({"job": job, "action": "error", "detail": raw[:300]})
-                continue
-            errs = [o for o in out if o.get("error")]
-            ok = [o for o in out if o.get("post")]
-            for o in ok:
-                append_registry({"brand": brand, "rail": "buffer", "platform": job.platform,
-                                 "account_id": o.get("channel_id"),
-                                 "post_id": (o.get("post") or {}).get("id"),
-                                 "scheduled_for": job.scheduled_for, "tz": job.tz,
-                                 "content_id": job.content_id,
-                                 "utm_campaign": f"{brand}_{job.content_id}",
-                                 "entry_point": job.entry_point,
-                                 "media_url": (job.media_urls or [None])[0]})
-            results.append({"job": job, "action": "drafted" if ok and not errs else "error",
-                            "detail": out})
+        else:  # no other rail exists; refuse rather than guess (fail closed)
+            results.append({"job": job, "action": "blocked",
+                            "detail": f"no rail {rail!r} (only zernio, through the lock)"})
     return results
 
 
@@ -528,9 +539,7 @@ def _fake_rails_for_cli() -> Dict[str, Any]:
             "zernio_publish": lambda **kw: {"_id": "fake", "status": "scheduled"},
             "media_fetch": lambda url: (b"", "image/png"),
             "media_upload": lambda file_bytes, filename, mime_type:
-                f"https://{_ZERNIO_CDN_HOST}/{filename}",
-            "buffer_list": lambda cid: [],
-            "buffer_draft": lambda *a: json.dumps([])}
+                f"https://{_ZERNIO_CDN_HOST}/{filename}"}
 
 
 def main() -> int:

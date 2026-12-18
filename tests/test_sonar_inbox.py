@@ -45,11 +45,15 @@ def test_run_sweep_no_classifier_fails_closed_to_escalation():
     assert esc.called and marked == ["c1"]       # escalated AND marked handled (never re-process)
 
 
-def test_run_sweep_routes_classifier_tiers():
-    new = [{"id": "a", "kind": "comment", "account": "wd", "platform": "facebook", "text": "great", "url": ""},
+def test_run_sweep_routes_classifier_tiers(gate_fakes):
+    # Approval gate step 2: an "auto" comment becomes a reply draft for Michael's
+    # approval, which needs the post, comment and account ids and the draft text.
+    new = [{"id": "a", "kind": "comment", "account": "wd", "platform": "facebook", "text": "great",
+            "url": "", "account_id": "acct-wd", "post_id": "post-a", "comment_id": "cmt-a"},
            {"id": "b", "kind": "comment", "account": "aipg", "platform": "instagram", "text": "price?", "url": ""},
            {"id": "c", "kind": "mention", "account": "avi", "platform": "instagram", "text": "spam", "url": ""}]
-    tiers = {"a": {"tier": "auto"}, "b": {"tier": "lead"}, "c": {"tier": "escalate"}}
+    tiers = {"a": {"tier": "auto", "draft": "Thank you!"}, "b": {"tier": "lead"},
+             "c": {"tier": "escalate"}}
     with mock.patch.object(SI, "handled_ids", return_value={"seed"}), \
          mock.patch.object(SI, "pull_new", return_value=new), \
          mock.patch.object(SI, "_classify", side_effect=lambda it: tiers[it["id"]]), \
@@ -57,6 +61,20 @@ def test_run_sweep_routes_classifier_tiers():
          mock.patch.object(SI, "_file_escalations", return_value=True):
         r = SI.run_sweep()
     assert r["auto"] == 1 and r["leads"] == 1 and r["escalations"] == 1
+    assert any(p.endswith("/comment-post-a-cmt-a.json") for p in gate_fakes.writes)
+
+
+def test_run_sweep_auto_tier_without_reply_ids_escalates(gate_fakes):
+    new = [{"id": "a", "kind": "comment", "account": "wd", "platform": "facebook",
+            "text": "great", "url": "", "account_id": "acct-wd"}]
+    with mock.patch.object(SI, "handled_ids", return_value={"seed"}), \
+         mock.patch.object(SI, "pull_new", return_value=new), \
+         mock.patch.object(SI, "_classify", return_value={"tier": "auto", "draft": "Thanks!"}), \
+         mock.patch.object(SI, "_mark_handled"), \
+         mock.patch.object(SI, "_file_escalations", return_value=True):
+        r = SI.run_sweep()
+    assert r["auto"] == 0 and r["escalations"] == 1
+    assert gate_fakes.writes == []
 
 
 def test_ledger_read_failure_fails_closed_processes_nothing():

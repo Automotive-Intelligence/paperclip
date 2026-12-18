@@ -43,3 +43,64 @@ def _offline_listen_player_check(monkeypatch):
     except Exception:
         return
     monkeypatch.setattr(se, "_listen_player_violation", lambda cfg, token, http=None: None)
+
+
+class FakeTelemetry:
+    """In-memory avo-telemetry for the approval gate's packet store. Test-only."""
+
+    def __init__(self):
+        self.files = {}
+        self.writes = []
+
+    def read(self, path):
+        return self.files.get(path)
+
+    def write(self, path, raw, message):
+        self.files[path] = bytes(raw)
+        self.writes.append(path)
+
+    def list(self, path):
+        prefix = path.rstrip("/") + "/"
+        seen, out = set(), []
+        for p in sorted(self.files):
+            if not p.startswith(prefix):
+                continue
+            rest = p[len(prefix):]
+            name = rest.split("/", 1)[0]
+            if name in seen:
+                continue
+            seen.add(name)
+            out.append({"name": name, "type": "dir" if "/" in rest else "file",
+                        "path": prefix + name})
+        return out
+
+
+@pytest.fixture(autouse=True)
+def _offline_social_gate(monkeypatch):
+    """The approval gate (step 2) reads and writes packets in avo-telemetry and its
+    own tables in Postgres. Unit tests must touch neither, so by default both are
+    in memory: a fake telemetry repo and MemoryGateDB. Tests of the Postgres SQL
+    itself use a throwaway local server (tests/test_social_gate_db.py). This
+    exists ONLY in tests: production has no switch."""
+    try:
+        from services import social_gate_db as gdb
+        from services import social_gate_store as st
+    except Exception:
+        yield None
+        return
+    fake = FakeTelemetry()
+    fake.real_gh_write = st._gh_write
+    monkeypatch.setattr(st, "_gh_read", fake.read)
+    monkeypatch.setattr(st, "_gh_list", fake.list)
+    monkeypatch.setattr(st, "_gh_write", fake.write)
+    db = gdb.MemoryGateDB()
+    monkeypatch.setattr(gdb, "_DB", db)
+    st.forget_loaded()
+    fake.db = db
+    yield fake
+    st.forget_loaded()
+
+
+@pytest.fixture
+def gate_fakes(_offline_social_gate):
+    return _offline_social_gate

@@ -1,12 +1,13 @@
 """
 services/distribution/zernio_client.py — Zernio is the distribution node.
 
-Wraps the official Zernio Python SDK (`zernio-sdk`, `from zernio import
-Zernio`). Generation happens upstream (services/generators); Zernio only
-posts, schedules, reports analytics, and handles replies across 14+
-platforms.
+Generation happens upstream (services/generators); Zernio only posts,
+schedules and reports analytics across 14+ platforms.
 
-This supersedes the older hand-rolled tools/zernio.py HTTP wrapper.
+APPROVAL GATE (step 1): this client no longer uses the Zernio SDK. Every call
+goes through tools/zernio_lock.py, the one door to Zernio, so a post is created
+only as pending_approval with a complete gate record, or refused. Publish now is
+refused; a scheduled post waits for Michael's approval in Zernio.
 
 Design points:
   - One normalized internal `Post` schema. Per-platform copy overrides are
@@ -15,13 +16,10 @@ Design points:
     in the marketing_post_dedupe table before calling Zernio, so a retry
     never double-posts. A failed Zernio call releases the key so a genuine
     retry can re-attempt.
-  - The SDK is imported lazily so this module loads even before zernio-sdk
-    is installed (Railway installs it from requirements on deploy).
-  - Bearer-token auth: the SDK reads ZERNIO_API_KEY from the environment.
+  - Bearer-token auth through the lock, from ZERNIO_API_KEY.
 
-This client PUBLISHES. The human approval gate lives upstream of it
-(tools/marketing_tools.py queues for approval; only an approved artifact
-reaches create_post with publish_now=True).
+This client cannot publish on its own: the lock refuses publish now and creates
+every post as pending_approval, so Michael approves it in Zernio first.
 """
 
 from __future__ import annotations
@@ -157,40 +155,27 @@ def _record_dedupe_published(dedupe_key: str, zernio_post_id: str) -> None:
 # Client
 # ---------------------------------------------------------------------------
 
+def _media_type(url: str) -> str:
+    lower = (url or "").lower()
+    return "video" if any(lower.endswith(e) for e in (".mp4", ".mov", ".avi", ".webm")) else "image"
+
+
 class ZernioClient:
-    """Wrapper over the Zernio SDK. Normalizes our Post schema to the SDK."""
+    """Post-schema client over the lock (tools/zernio_lock.py)."""
 
     def __init__(self, api_key: Optional[str] = None) -> None:
         self.api_key = (api_key if api_key is not None else ZERNIO_API_KEY).strip()
-        self._sdk: Any = None
 
     def ready(self) -> bool:
         return bool(self.api_key)
-
-    def _client(self) -> Any:
-        """Lazily build and cache the SDK client. Lazy so this module
-        imports fine before zernio-sdk is installed."""
-        if self._sdk is not None:
-            return self._sdk
-        if not self.api_key:
-            raise ZernioError("ZERNIO_API_KEY not set")
-        try:
-            from zernio import Zernio
-        except ImportError as e:
-            raise ZernioError(
-                "zernio-sdk not installed. Add `zernio-sdk` to requirements.txt."
-            ) from e
-        self._sdk = Zernio(api_key=self.api_key)
-        return self._sdk
 
     # -- accounts ------------------------------------------------------------
 
     def list_accounts(self) -> List[Dict[str, Any]]:
         """Connected social accounts. Used to resolve platform -> accountId."""
+        from tools import zernio_lock
         try:
-            data = self._client().accounts.list()
-        except ZernioError:
-            raise
+            data = zernio_lock.get("/accounts")
         except Exception as e:
             raise ZernioError(f"list_accounts failed: {type(e).__name__}: {e}") from e
         accounts = data.get("accounts", data) if isinstance(data, dict) else data
@@ -199,45 +184,50 @@ class ZernioClient:
     # -- posting -------------------------------------------------------------
 
     def create_post(self, post: Post, publish_now: bool = True) -> Dict[str, Any]:
-        """Create a post on Zernio. Idempotent via post.dedupe_key.
+        """Create a post on Zernio through the lock. Idempotent via post.dedupe_key.
 
-        publish_now=True publishes immediately. With post.scheduled_for set,
-        it is scheduled instead. A retry with the same dedupe_key is a no-op
-        that returns {"deduped": True}.
+        The lock creates it as pending_approval (Michael approves in Zernio) or
+        refuses it. publish_now=True is passed to the lock as publishNow, which
+        the lock refuses (R3). A retry with the same dedupe_key is a no-op that
+        returns {"deduped": True}.
         """
+        from tools import zernio_lock
         post.validate()
 
         if not _claim_dedupe_key(post.dedupe_key):
-            logger.info("[ZernioClient] dedupe hit for %s — skipping repost",
+            logger.info("[ZernioClient] dedupe hit for %s, skipping repost",
                         post.dedupe_key)
             return {"ok": True, "deduped": True, "skipped": True,
                     "dedupe_key": post.dedupe_key}
 
         try:
-            platforms = [t.to_sdk(post.content) for t in post.targets]
-            kwargs: Dict[str, Any] = {
+            body: Dict[str, Any] = {
                 "content": post.content,
-                "platforms": platforms,
+                "platforms": [t.to_sdk(post.content) for t in post.targets],
             }
             if post.media_urls:
-                kwargs["media_urls"] = list(post.media_urls)
+                body["mediaItems"] = [{"url": u, "type": _media_type(u)}
+                                      for u in post.media_urls]
             if post.scheduled_for:
-                kwargs["scheduled_for"] = post.scheduled_for
-            else:
-                kwargs["publish_now"] = bool(publish_now)
+                body["scheduledFor"] = post.scheduled_for
+            elif publish_now:
+                body["publishNow"] = True   # the lock refuses this (R3)
 
-            result = self._client().posts.create(**kwargs)
+            result = zernio_lock.create_post(body)
+            inner = result.get("post") if isinstance(result, dict) and isinstance(
+                result.get("post"), dict) else result
             post_id = ""
-            if isinstance(result, dict):
-                post_id = str(result.get("id") or result.get("postId") or "")
+            if isinstance(inner, dict):
+                post_id = str(inner.get("_id") or inner.get("id") or inner.get("postId") or "")
             _record_dedupe_published(post.dedupe_key, post_id)
             return {
                 "ok": True, "deduped": False, "zernio_post_id": post_id,
                 "scheduled": bool(post.scheduled_for), "dedupe_key": post.dedupe_key,
+                "status": (inner or {}).get("status") if isinstance(inner, dict) else None,
                 "raw": result if isinstance(result, dict) else {},
             }
         except Exception as e:
-            # The post did not go out — release the key so a retry can work.
+            # The post did not go out, so release the key so a retry can work.
             _release_dedupe_key(post.dedupe_key)
             if isinstance(e, ZernioError):
                 raise
@@ -253,10 +243,9 @@ class ZernioClient:
 
     def get_analytics(self, period: str = "30d") -> Dict[str, Any]:
         """Cross-platform analytics for the given period (e.g. '7d', '30d')."""
+        from tools import zernio_lock
         try:
-            data = self._client().analytics.get(period=period)
-        except ZernioError:
-            raise
+            data = zernio_lock.get("/analytics", params={"period": period})
         except Exception as e:
             raise ZernioError(f"get_analytics failed: {type(e).__name__}: {e}") from e
         return data if isinstance(data, dict) else {"data": data}
@@ -265,15 +254,13 @@ class ZernioClient:
 
     def configure_webhook(self, callback_url: str,
                           events: Optional[List[str]] = None) -> Dict[str, Any]:
-        """Register our callback URL so Zernio pushes published/failed events
-        instead of us polling. Point this at /webhooks/zernio."""
+        """Not on the lock's allow-list (no caller uses it today), so this is
+        refused. Webhook settings are changed in the Zernio dashboard."""
+        from tools import zernio_lock
         events = events or ["post.published", "post.failed"]
         try:
-            settings = self._client().webhooks.create_webhook_settings(
-                url=callback_url, events=events,
-            )
-        except ZernioError:
-            raise
+            settings = zernio_lock.call("POST", "/webhooks/settings",
+                                        {"url": callback_url, "events": events})
         except Exception as e:
             raise ZernioError(
                 f"configure_webhook failed: {type(e).__name__}: {e}"
