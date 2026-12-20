@@ -30,9 +30,10 @@
 #
 # RELEASE RULES (Dec 20, 2026, Michael: "a human is not the guardrail"): every post is
 # checked by services/social_gate_rules.py and goes out or is dropped. Nobody approves.
-# approved_facts = the ONLY figures a post may state ($, %, "3x", "40 dealers"). Add a
-# figure here, as one plain sentence, once it is proven; with none listed, a post that
-# states a figure is rewritten without it or dropped.
+# approved_facts = the ONLY proof figures a post may state ($, %, "3x", "40 dealers use
+# it"). Add one here, as one plain sentence, once it is proven; with none listed, a post
+# that states one is rewritten without it or dropped. Plain numbers in advice ("call 3
+# customers") are fine.
 #
 # allowed_ctas = the ONLY fulfillment paths a post's CTA may direct to. Every
 # entry is a rail that actually EXISTS (a live URL). The Conversion gate is bound

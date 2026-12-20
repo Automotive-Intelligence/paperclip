@@ -22,6 +22,7 @@ never a packet or path a caller hands in.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -155,6 +156,7 @@ class LoadedItem:
     iris_ok: bool
     iris_problem: str = ""
     item: Dict[str, Any] = field(default_factory=dict)   # the fingerprinted item
+    blob_sha: str = ""                             # GitHub's hash, from the bytes read
 
     @property
     def road(self) -> str:
@@ -271,7 +273,8 @@ def load_item(path: str) -> LoadedItem:
         verdict = None
     problem = iris_problem(verdict, shas)
     loaded = LoadedItem(path=path, packet=packet, images=images, image_shas=shas,
-                        fingerprint=fp, iris_ok=not problem, iris_problem=problem, item=item)
+                        fingerprint=fp, iris_ok=not problem, iris_problem=problem, item=item,
+                        blob_sha=hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest())
     with _LOADED_LOCK:
         _LOADED[fp] = loaded
     return loaded

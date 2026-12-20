@@ -119,7 +119,7 @@ def load_open_items(today=None) -> Tuple[List[store.LoadedItem], List[str]]:
             continue
         if li.state not in CLOSED_STATES:
             items.append(li)
-        elif sha:
+        elif sha and sha == li.blob_sha:
             _CLOSED[path] = sha
     return items, errors
 
@@ -350,6 +350,8 @@ def release_pack(brand: str, week: str, pack: str, *, now: Optional[datetime] = 
     paths = [p for p in store.list_packet_paths(today=(now or _now()).date())
              if p.startswith(folder + "/")]
     members: List[store.LoadedItem] = []
+    by_rules = rules.RULES_RELEASE_ON is True
+    db, key = get_db(), f"pack:{brand}:{week}:{pack}"
     filed = 0
     for p in paths:
         li = store.load_item(p)
@@ -359,9 +361,15 @@ def release_pack(brand: str, week: str, pack: str, *, now: Optional[datetime] = 
                 members.append(li)
     if not members:
         return {"released": False, "reason": "no items in the pack"}
-    if any(li.state == "released" for li in members):
-        late = [li for li in members if li.state != "released"]
-        if rules.RULES_RELEASE_ON is True and late:
+    gone = db.post_claim(key)
+    if gone is not None or any(li.state == "released" for li in members):
+        inside = str((gone or {}).get("item_id") or "").split()
+        rest = [li for li in members if li.state != "released"]
+        late = [li for li in rest if li.fingerprint not in inside]
+        for li in rest:
+            if li.fingerprint in inside:            # it went out; only the label was missing
+                store.set_state(li, "released")
+        if by_rules and late:
             for li in late:
                 store.set_state(li, "returned", note="its pack had already gone out")
             _brief(f"{len(late)} {brand} item(s) missed their pack, which had already gone out",
@@ -376,6 +384,24 @@ def release_pack(brand: str, week: str, pack: str, *, now: Optional[datetime] = 
     missing = [li for li in members if release_proof_for(li.fingerprint) is None]
     if missing:
         return {"released": False, "reason": f"{len(missing)} item(s) not cleared yet"}
+    if by_rules:
+        # Time has passed since each item was cleared: run the rules again.
+        bad = []
+        for li in members:
+            p = rules.rules_pass_for(li.fingerprint)
+            if p is None:
+                continue                            # signed by Michael on the approval page
+            v = rules.check_item(li, reviewed=p.get("rules_version") == rules.RULES_VERSION)
+            if v.ok is not True:
+                store.set_state(li, "returned", note="rules: " + "; ".join(v.reasons))
+                bad.append(f"{li.item_id}: {'; '.join(v.reasons)}")
+                li.packet["state"] = "returned"
+        if bad:
+            _brief(f"{len(bad)} {brand} item(s) failed the release rules and were left out of "
+                   "their pack", f"gate:pack-dropped:{key}:{len(bad)}", " | ".join(bad)[:1500])
+        members = [li for li in members if li.state != "returned"]
+        if not members:
+            return {"released": False, "reason": "no item in the pack still passes"}
     items, images = [], {}
     for li in members:
         e = li.packet.get("export") or {}
@@ -388,6 +414,7 @@ def release_pack(brand: str, week: str, pack: str, *, now: Optional[datetime] = 
     r = export(brand, str(members[0].packet.get("brand_display") or brand), pack, items,
                store._token(), images=images)
     if r.get("released") is True:
+        db.claim_post(key, " ".join(li.fingerprint for li in members), _now())
         for li in members:
             store.set_state(li, "released")
     return r
@@ -405,8 +432,12 @@ def submit_zernio(li: store.LoadedItem) -> Dict[str, Any]:
     z = li.packet.get("zernio") or {}
     body = dict(z.get("body") or {})
     db = get_db()
-    if db.post_claim(li.fingerprint) is not None:
-        raise GateRefused("this item was already sent to Zernio")
+    sent = db.post_claim(li.fingerprint)
+    if sent is not None:
+        if not sent.get("post_id") or sent.get("item_id") != li.item_id:
+            raise GateRefused("this item was already sent to Zernio")
+        store.set_state(li, "submitted", extra={"zernio_post_id": sent["post_id"]})
+        return {"submitted": True, "post_id": sent["post_id"]}
     with zernio_lock.gate_run():
         media = []
         for img in li.packet.get("images") or []:
@@ -422,7 +453,9 @@ def submit_zernio(li: store.LoadedItem) -> Dict[str, Any]:
         except ServiceCallError as e:
             code = e.error.status_code
             if isinstance(e, zernio_lock.ZernioLockRefused) or (code and 400 <= code < 500):
-                db.drop_claim(li.fingerprint)          # certainly not created: may try again
+                db.drop_claim(li.fingerprint)          # certainly not created
+            if code in (400, 422):
+                raise CreateRejected(f"Zernio refused it ({code})")
             raise
     post = res.get("post") if isinstance(res, dict) and isinstance(res.get("post"), dict) else res
     pid = str((post or {}).get("_id") or "")
@@ -437,7 +470,7 @@ def submit_zernio(li: store.LoadedItem) -> Dict[str, Any]:
 CHECK_GIVE_UP = timedelta(hours=48)
 CHECK_SECONDS = 150            # start no new check after this: a tick runs every 5 minutes
 REVIEWER_STRIKES = 3           # this many failed calls in a row: the reviewer is down
-CLAIM_WAIT = timedelta(minutes=10)
+CLAIM_WAIT = timedelta(minutes=4)     # longer than any one create call can take
 PACK_WAIT = timedelta(hours=2)
 
 
@@ -447,6 +480,31 @@ def _too_late(li: store.LoadedItem, now: datetime) -> bool:
         return slot is None or slot - now < SLOT_MIN_LEAD
     created = _parse(((li.packet.get("history") or [{}])[0] or {}).get("at"))
     return created is None or now - created > CHECK_GIVE_UP
+
+
+_TRIED: Dict[str, int] = {}           # packet path -> when it last got its turn
+
+
+class CreateRejected(GateRefused):
+    """Zernio read the post and said no. Sending the same thing again can't help."""
+
+
+def _find_at_zernio(li: store.LoadedItem) -> str:
+    """The id of this exact item among Zernio's waiting posts, or "" when it certainly
+    isn't there. Used when a create call broke off without an answer."""
+    from services.social_gate_checker import _posts
+    from tools import zernio_lock
+    profile = str((li.packet.get("zernio") or {}).get("profile_id") or "")
+    posts, complete = _posts(zernio_lock.list_profile_posts(profile, "pending_approval"))
+    for p in posts:
+        try:
+            if _zernio_copy_fingerprint(p) == li.fingerprint:
+                return str(p.get("_id") or "")
+        except Exception:  # noqa: BLE001 - some other post the gate can't read
+            continue
+    if not complete:
+        raise GateRefused("Zernio has more waiting posts than one page")
+    return ""
 
 
 def _drop(li: store.LoadedItem, reasons: List[str]) -> Dict[str, Any]:
@@ -467,7 +525,8 @@ def release_by_rules(li: store.LoadedItem, now: Optional[datetime] = None) -> Di
     if li.state in CLOSED_STATES:
         raise GateRefused("this item is already closed")
 
-    passed = rules.rules_pass_for(li.fingerprint)
+    # Read directly: a database fault stops here and is retried, never read as "no pass".
+    passed = next(iter(db.rule_passes_for(li.fingerprint)), None)
     if passed is not None and passed.get("item_id") != li.item_id:
         return _drop(li, ["it's a copy of an item already cleared"])
     post, post_id = None, ""
@@ -477,7 +536,16 @@ def release_by_rules(li: store.LoadedItem, now: Optional[datetime] = None) -> Di
         if not post_id:
             if now - claim["claimed_at"] < CLAIM_WAIT:
                 raise GateRefused("still being sent to Zernio")
-            return _drop(li, ["sending it to Zernio broke off, so it was not sent again"])
+            # The create call broke off. Pick the post up if it arrived, else send again.
+            if _too_late(li, now):
+                return _drop(li, ["sending it to Zernio broke off and its time passed"])
+            post_id = _find_at_zernio(li)
+            if post_id:
+                db.set_claim_post(li.fingerprint, post_id)
+            else:
+                db.drop_claim(li.fingerprint)
+                claim = None
+    if claim is not None:
         try:
             post = _zernio_copy(li, post_id)
         except GateRefused:
@@ -513,7 +581,10 @@ def release_by_rules(li: store.LoadedItem, now: Optional[datetime] = None) -> Di
         return {"released": False, "cleared": True}      # the pack goes out when complete
 
     if post is None:
-        post_id = submit_zernio(li)["post_id"]
+        try:
+            post_id = submit_zernio(li)["post_id"]
+        except CreateRejected as e:
+            return _drop(li, [e.reason])
         post = _zernio_copy(li, post_id)
     status = str(post.get("status") or "")
     if status == "pending_approval":
@@ -569,6 +640,11 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
     iris_waiting = 0
     by_rules = rules.RULES_RELEASE_ON is True
     started, strikes = time.monotonic(), 0
+    no_pictures = set()
+    # Whoever has waited longest since its last turn goes first, so an item that can't
+    # be checked can never hold up the ones behind it.
+    items.sort(key=lambda li: _TRIED.get(li.path, 0))
+    turn = max(_TRIED.values(), default=0)
     dropped: Dict[str, List[str]] = {}
     for li in items:
         try:
@@ -580,16 +656,20 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
                         store.set_state(li, "returned", note="Iris sent it back")
                         continue
                     if not _too_late(li, now) and (
-                            strikes >= REVIEWER_STRIKES
+                            strikes >= REVIEWER_STRIKES or li.packet.get("brand") in no_pictures
                             or time.monotonic() - started > CHECK_SECONDS):
                         out["left_for_next_tick"] += 1
                         continue
+                    turn += 1
+                    _TRIED[li.path] = turn
                     try:
                         res = release_by_rules(li, now)
                         strikes = 0
                     except rules.CheckUnavailable as e:
                         # One item or brand that can't be checked never holds up the rest.
                         strikes += 1 if isinstance(e, rules.ReviewerDown) else 0
+                        if isinstance(e, rules.PicturesDown):
+                            no_pictures.add(li.packet.get("brand"))
                         out["errors"].append(f"{li.item_id}: couldn't be checked: {e}")
                         continue
                     if res.get("dropped"):

@@ -74,7 +74,8 @@ class FakeTelemetry:
             seen.add(name)
             out.append({"name": name, "type": "dir" if "/" in rest else "file",
                         "path": prefix + name,
-                        "sha": hashlib.sha1(self.files.get(p, b"")).hexdigest()})
+                        "sha": hashlib.sha1(
+                            b"blob %d\0" % len(self.files[p]) + self.files[p]).hexdigest()})
         return out
 
 
@@ -105,6 +106,7 @@ def _offline_social_gate(monkeypatch):
     st.forget_loaded()
     from services import social_gate_release as gr_release
     gr_release._CLOSED.clear()
+    gr_release._TRIED.clear()
     fake.db = db
     yield fake
     st.forget_loaded()

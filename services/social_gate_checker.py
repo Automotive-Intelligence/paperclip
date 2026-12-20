@@ -82,6 +82,8 @@ def _proofs_readable() -> bool:
     from services.social_gate_db import get_db
     try:
         get_db().rule_passes_for("0" * 64)
+        get_db().approvals_for("0" * 64)
+        get_db().upload_sha("https://none.invalid/")
         return True
     except Exception as e:  # noqa: BLE001
         logger.warning("[gate-checker] the gate's records are unreadable: %s", type(e).__name__)
@@ -152,6 +154,9 @@ def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
         for post in scheduled:
             out["posts_checked"] += 1
             if is_proven(post, pid):
+                continue
+            readable = _proofs_readable()             # a fault can start mid-run
+            if readable and is_proven(post, pid):
                 continue
             if not readable:
                 # A short database fault must not cancel the week. Wait for the next run,

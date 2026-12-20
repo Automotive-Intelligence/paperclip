@@ -15,8 +15,8 @@ THE RULES, for a post (road "zernio") or an item in a paste-ready pack ("export"
      brand that borrows another brand's pictures can't post.
   3. The page belongs to the brand: the Zernio profile and account are read live and
      must be the brand's configured profile, on a platform the brand uses.
-  4. The words: no other brand's name, no figure that isn't on the brand's approved
-     list, no guarantee or "first/only" claim, no link or web address except the
+  4. The words: no other brand's name, no figure that reads as proof or a promise
+     unless it's on the brand's approved list (rule 7 catches what patterns miss), no guarantee or "first/only" claim, no link or web address except the
      brand's approved ones, no promise to answer a DM, no em dash, X length.
   5. The picture: exactly one, and never one another brand or another post used.
   6. No flood: never more items in a week than the brand's own schedule.
@@ -51,7 +51,7 @@ import yaml
 logger = logging.getLogger(__name__)
 
 RULES_RELEASE_ON = True
-RULES_VERSION = "2026-12-20.2"
+RULES_VERSION = "2026-12-20.3"
 ROADS = ("zernio", "export")
 
 # Rule 2. brand key -> its own picture library (tools/fal_assets BRAND_COLLECTIONS).
@@ -85,6 +85,10 @@ class CheckUnavailable(Exception):
     """A rule could not run. The item waits; this is never a pass."""
 
 
+class PicturesDown(CheckUnavailable):
+    """This brand's approved pictures couldn't be read."""
+
+
 class ReviewerDown(CheckUnavailable):
     """The reviewer model itself gave no usable answer."""
 
@@ -106,9 +110,11 @@ def _config() -> Dict[str, Any]:
 _DASH = re.compile("[\u2013\u2014]")
 # Any web address, with or without https: a word, a dot, and an ending of letters only.
 _LINK = re.compile(r"(?:https?://|www\.)[^\s<>\"')\]]+"
-                   r"|(?<![\w@.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![\w.-]*\w@)\b(?:/[^\s<>\"')\]]*)?",
+                   r"|(?<![\w@.-])(?:[\w-]+\.)+[^\W\d_]{2,24}(?![\w.-]*\w@)\b(?:/[^\s<>\"')\]]*)?",
                    re.I)
-_CONTACT = re.compile(r"[\w.+-]+@[\w-]+\.\w+|(?<!\d)\(?\d{3}\)?[-.\s]\s?\d{3}[-.\s]\d{4}(?!\d)")
+_FILE = re.compile(r"\.(?:js|pdf|csv|xlsx?|docx?|png|jpe?g)$", re.I)     # "report.pdf" is a file
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.\w+")
+_PHONE = re.compile(r"(?<![\d.,$])(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}(?!\d)")
 _WHO = (r"(?:dealers|dealerships|stores|rooftops|customers|clients|businesses|companies|shops|"
         r"owners|buyers|shoppers|leads|calls|deals|cars)")
 # Figures that read as proof or a promise. "Pick 3 customers" and "the last 10 deals"
@@ -119,21 +125,27 @@ _FIGURE = re.compile(
     r"|\b\d[\d,.]*\s?x\b(?!\s*\d)"
     r"|\b\d[\d,.]*\s+times\s+(?:more|faster|better|higher|as|the)\b"
     r"|\b\d[\d,]*\+\s+(?:\w+\s+)?" + _WHO + r"\b"
-    r"|\b(?:trusted by|used by|helped|served|serving|over|more than|across|join)\s+"
+    r"|\b(?:trusted by|used by|helped|served|serving|work(?:ed|ing)? with|over|more than|join)\s+"
     r"\d[\d,]*\+?\s+(?:\w+\s+)?" + _WHO + r"\b"
     r"|\b\d[\d,]*\+?\s+(?:more|extra|additional|new)\s+" + _WHO + r"\b"
+    r"|\b\d[\d,]*\s+(?:\w+\s+)?" + _WHO + r"\s+(?:already|use|trust|rely|switched|love|agree|"
+    r"recovered|booked|saved|generated|won|closed|captured)\b"
+    r"|\b(?:\d+|\w+)\s+out of\s+(?:\d+|ten|five|four|three)\b"
     r"|\b(?:half|one in \w+|two[- ]thirds|three[- ]quarters|(?:a|the) majority)\s+of\s+"
     r"(?:all\s+|the\s+)?" + _WHO + r"\b",
     re.I)
 # Talking ABOUT other people's guarantees is an Automotive Intelligence theme; making
 # one is not allowed.
 _CLAIM = re.compile(
-    r"\b(?:we|i)\s+(?:\w+\s+)?guarantee\b|\bour\s+(?:\w+\s+)?guarantee\b"
+    r"\b(?:we|i)(?:'ll)?\s+(?:\w+\s+)?guarantee\b|\bour\s+(?:\w+\s+)?guarantee\b"
     r"|(?<!vendor )(?<!vendors )(?<!they )(?<!who )\bguaranteed\s+(?:results?|roi|returns?|"
-    r"leads|sales|growth|rankings?|appointments)\b"
+    r"leads|sales|growth|rankings?|appointments|to)\b"
     r"|\b(?:results|satisfaction)\s+guaranteed\b|\bmoney[- ]back\b"
     r"|\b(?:we|we're|we are)\s+the\s+(?:first|only|best|leading|number one|#1)\b"
-    r"|\b(?:the|are|is)\s+#1(?!\d)|\brisk[- ]free\b|\bget rich\b|\bpassive income\b", re.I)
+    r"|#1\s+(?:choice|pick|provider|agency|platform|solution|tool|rated|in)\b|\brisk[- ]free\b|\bget rich\b|\bpassive income\b", re.I)
+# "Comment AUDIT", "reply 'YES'": a keyword nothing is listening for. Case matters here.
+_KEYWORD = re.compile(r"""\b(?:[Cc]omment|COMMENT|[Rr]eply|[Tt]ext)\s+(?:with\s+)?"""
+                      r"""(?:the word\s+)?(?:[A-Z]{3,}\b|["'\u201c][^"'\u201d\n]{2,20}["'\u201d])""")
 # A promise to answer a DM or a comment. Nothing answers those.
 _UNWIRED = re.compile(
     r"\bDMs?\b|\b(?:send|drop|shoot)\s+(?:us|me)\s+a\s+(?:dm|message)\b"
@@ -141,13 +153,22 @@ _UNWIRED = re.compile(
 
 
 def _plain(s: str) -> str:
-    """Look-alike characters and curly quotes as plain ones."""
-    return unicodedata.normalize("NFKC", s).replace("\u2019", "'").replace("\u2018", "'")
+    """Look-alike spaces, hyphens and quotes as plain ones; invisible characters gone."""
+    s = re.sub("[\u200b-\u200f\u2060\ufeff\u00ad]", "", unicodedata.normalize("NFKC", s))
+    return re.sub("[\u2010\u2011]", "-", re.sub("[\u2018\u2019]", "'", s))
 
 
-def _squash(s: str) -> str:
-    """Letters and digits only, so '#WorshipDigital' and 'Worship  Digital' are one."""
-    return re.sub(r"[^a-z0-9]", "", s.lower())
+def _name_in(name: str, whole: str) -> bool:
+    """A brand's name however it is spaced or joined ('#WorshipDigital', 'Agent-Driveway'),
+    but not across two sentences ('Stop calling. Digital leads wait.')."""
+    if len(name) <= 8:
+        return bool(re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", whole, re.I))
+    return bool(re.search(r"[^\w.!?]*_*".join(re.escape(w) for w in name.split()), whole, re.I))
+
+
+def _other_alphabet(s: str) -> bool:
+    """Letters that aren't Latin: how a look-alike name gets past a name check."""
+    return any(c.isalpha() and not unicodedata.name(c, "").startswith("LATIN") for c in s)
 
 
 def _norm(s: str) -> str:
@@ -183,19 +204,20 @@ def text_problems(brand: str, cfg: Dict[str, Any], platform: str, text: Any,
     out: List[str] = []
     if _DASH.search(whole):
         out.append("it has an em dash")
-    links = {_link_key(m.group(0)) for m in _LINK.finditer(whole)}
+    if _other_alphabet(whole):
+        out.append("it uses letters from another alphabet")
+    links = {_link_key(m.group(0)) for m in _LINK.finditer(whole)
+             if not _FILE.search(m.group(0))}
     for bad in sorted(links - allowed_links(cfg)):
         out.append(f"it links to {bad}, which isn't an approved link for this brand")
     plain = _LINK.sub(" ", whole)
     own = {n.lower() for n in BRAND_NAMES.get(brand, ())} | {str(cfg.get("display_name")).lower()}
     parent = str(cfg.get("parent_brand") or "").lower()
-    squashed = _squash(whole)
     for key, names in BRAND_NAMES.items():
         for n in names:
             if key == brand or n.lower() in own or n.lower() == parent:
                 continue
-            if (_squash(n) in squashed if len(_squash(n)) > 8 else
-                    re.search(r"(?<!\w)" + re.escape(_plain(n)) + r"(?!\w)", whole, re.I)):
+            if _name_in(n, whole):
                 out.append(f"it names another brand: {n}")
     facts = [_norm(str(f)) for f in cfg.get("approved_facts") or []]
     for m in _FIGURE.finditer(plain):
@@ -204,9 +226,9 @@ def text_problems(brand: str, cfg: Dict[str, Any], platform: str, text: Any,
             out.append(f"it states a figure that isn't on the approved list: {m.group(0).strip()}")
     for m in _CLAIM.finditer(plain):
         out.append(f"it makes a claim we don't allow: {m.group(0).strip()}")
-    if _CONTACT.search(whole):
+    if _EMAIL.search(whole) or _PHONE.search(plain):
         out.append("it carries a phone number or email address")
-    if _UNWIRED.search(whole):
+    if _UNWIRED.search(whole) or _KEYWORD.search(whole):
         out.append("it promises an answer to a DM or comment, and nothing answers those")
     if _PLATFORM.get(platform, platform) == "twitter" and tco_length(text) > 280:
         out.append("it's over X's 280 characters")
@@ -403,9 +425,9 @@ def reviewer_problems(li, cfg: Dict[str, Any], words: Dict[str, Any]) -> List[st
     try:
         refs = [_png(b) for b in _reference_pictures(BRAND_PICTURES[brand])]
     except Exception as e:  # noqa: BLE001
-        raise CheckUnavailable(f"reference pictures unreadable: {type(e).__name__}")
+        raise PicturesDown(f"reference pictures unreadable: {type(e).__name__}")
     if not refs:
-        raise CheckUnavailable("no reference pictures for this brand")
+        raise PicturesDown("no reference pictures for this brand")
     try:
         post = _png(next(iter(li.images.values())))
     except Exception:  # noqa: BLE001

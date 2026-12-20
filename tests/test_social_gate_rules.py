@@ -210,6 +210,18 @@ def test_a_platform_route_or_name_that_isnt_the_brands_is_refused(world):
     ("Write me@automotiveintelligence.io", "email address"),
     ("We helped 12 stores.", "figure"), ("Get 20 more leads.", "figure"),
     ("Close 3 times faster.", "figure"), ("Join 50+ dealers.", "figure"),
+    ("Call (972)555-0101.", "phone number"), ("Call 9725550101.", "phone number"),
+    ("Call 972\u2011555\u20110101.", "phone number"),
+    ("See my_site.evil.com", "isn't an approved link"), ("See shop_now.com", "isn't an approved link"),
+    ("See m\u00fcnchen.com", "isn't an approved link"),
+    ("\u0410gent Driveway is here.", "another alphabet"),
+    ("Agent Dri\u200bveway is here.", "another brand"),
+    ("40 dealers already use this.", "figure"), ("We work with 40 dealers.", "figure"),
+    ("9 out of 10 dealers agree.", "figure"), ("10,000 leads recovered.", "figure"),
+    ("It's guaranteed to double your sales.", "claim"), ("We'll guarantee it.", "claim"),
+    ("Comment AUDIT for the checklist.", "nothing answers"),
+    ("Comment GUIDE for a free copy.", "nothing answers"),
+    ("Reply \u201cyes please\u201d to start.", "nothing answers"),
     ("We are the #1 choice.", "claim"), ("DM us for it.", "nothing answers"), ("Comment AUDIT below.", "nothing answers"),
 ])
 def test_bad_words_are_refused(world, text, why):
@@ -224,7 +236,9 @@ def test_bad_words_are_refused(world, text, why):
     "Read the 2025 reviews.", "Customers send a message and wait.", "Your #1 job is the phone.",
     "Leave a comment in the CRM for the next shift.", "Book during lunch. Book a demo.",
     "Your vendor guaranteed leads. Read the contract.", "Open 9 a.m. to 5 p.m., e.g. Monday.",
-    "Run it at automotiveintelligence.io.", "Speed to lead is the first job of the day.",
+    "Run it at automotiveintelligence.io.", "The #1 mistake is waiting.",
+    "Stop calling. Digital leads wait.", "Export the report.pdf file.",
+    "Across 3 stores, one phone.", "Caf\u00e9 r\u00e9sum\u00e9 \U0001F697 \u2192 done.", "Speed to lead is the first job of the day.",
     "Run the check: automotiveintelligence.io/ai-reality-check."])
 def test_ordinary_words_pass_the_fixed_rules(world, text):
     assert reasons(post(text=text)) == ""
@@ -372,21 +386,46 @@ def test_a_github_failure_after_create_leaves_one_post(world, monkeypatch):
     assert len(world.z.posts) == 1 and state(path) == "released"
 
 
-@pytest.mark.parametrize("code,posts_after", [(None, 0), (503, 0), (400, 1)])
-def test_a_failed_create_is_retried_only_when_nothing_was_created(world, monkeypatch, code,
-                                                                  posts_after):
+def _failing_create(code, after_creating=False):
     from services.errors import ServiceCallError, ServiceError
-    path = post()
     real = L.create_post
 
     def fail(body):
+        if after_creating:
+            real(body)
         raise ServiceCallError(ServiceError("zernio", "create", "failed", code, False))
+    return real, fail
+
+
+@pytest.mark.parametrize("code", [None, 503, 429])
+@pytest.mark.parametrize("arrived", [False, True])
+def test_a_broken_create_is_found_or_sent_again_once(world, monkeypatch, code, arrived):
+    path = post()
+    real, fail = _failing_create(code, arrived and code != 429)
+    monkeypatch.setattr(L, "create_post", fail)
+    R.run_gate_tick(H.NOW)
+    assert approvals(world.z) == []
+    monkeypatch.setattr(L, "create_post", real)
+    R.run_gate_tick(H.later(minutes=5))
+    assert state(path) == "released" and len(world.z.posts) == 1
+
+
+def test_a_broken_create_waits_while_zernio_cant_be_read(world, monkeypatch):
+    path = post()
+    real, fail = _failing_create(None, True)
     monkeypatch.setattr(L, "create_post", fail)
     R.run_gate_tick(H.NOW)
     monkeypatch.setattr(L, "create_post", real)
-    R.run_gate_tick(H.later(minutes=15))
-    assert len(world.z.posts) == posts_after
-    assert state(path) == ("released" if posts_after else "returned")
+    monkeypatch.setattr(L, "list_profile_posts", lambda *a: 1 / 0)
+    R.run_gate_tick(H.later(minutes=5))
+    assert len(world.z.posts) == 1 and state(path) != "released"
+
+
+def test_a_post_zernio_rejects_is_dropped_at_once(world, monkeypatch):
+    path = post()
+    monkeypatch.setattr(L, "create_post", _failing_create(400)[1])
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "returned" and world.z.posts == {} and len(world.briefs) == 1
 
 
 def test_fixed_rules_and_version_are_checked_again_before_posting(world, monkeypatch):
@@ -452,6 +491,89 @@ def test_one_bad_item_or_brand_never_holds_up_the_rest(world, monkeypatch):
     out = R.run_gate_tick(H.NOW)
     assert state(good) == "released" and len(out["errors"]) == 2
     assert state(bad) == state(no_refs) == "drafted"
+
+
+def test_items_that_cant_be_reviewed_never_starve_the_rest(world, monkeypatch):
+    """One post on four platforms that always breaks the reviewer, listed first."""
+    monkeypatch.setattr("services.social_outbox.export", lambda *a, **k: {"released": True})
+
+    def ask(system, user, images):
+        if "Bad words." in user:
+            raise RuntimeError("no answer")
+        return {k: True for k in G.QUESTIONS}
+    monkeypatch.setattr(G, "_ask", ask)
+    for i, plat in enumerate(("facebook", "instagram", "linkedin", "twitter")):
+        post(f"automotive-a0-{plat}", "Bad words." + " " * i + "x", platform=plat, image=png("red"))
+    good = [post(), pack_item(image=png("green"))]
+    for m in (0, 5, 10):
+        R.run_gate_tick(H.later(minutes=m))
+    assert [state(p) for p in good] == ["released", "released"]
+
+
+def test_unreadable_brand_pictures_are_tried_once_a_tick(world, monkeypatch):
+    n = []
+    monkeypatch.setattr(G, "_reference_pictures", lambda lib: n.append(lib) or 1 / 0)
+    for i in range(4):
+        post(f"automotive-p{i}-linkedin", f"Words {'abcd'[i]}.", image=png((i, 0, 0)),
+             scheduledFor=f"2027-01-0{i + 5}T09:00:00")
+    R.run_gate_tick(H.NOW)
+    assert len(n) == 1
+
+
+def test_a_pack_is_checked_again_just_before_it_goes_out(world, monkeypatch):
+    wrote = []
+    monkeypatch.setattr("services.social_outbox.export",
+                        lambda *a, **k: wrote.append(1) or {"released": True})
+    path = pack_item()
+    H.set_label(world, path, pack_size=2)
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "approved"
+    monkeypatch.setitem(G._config()["worship_digital"], "enabled", False)
+    R.run_gate_tick(H.later(hours=3))
+    assert wrote == [] and state(path) == "returned"
+    assert any("left out of their pack" in b for b in world.briefs)
+
+
+def test_a_label_failure_after_the_pack_went_out_is_not_a_miss(world, monkeypatch):
+    wrote = []
+    monkeypatch.setattr("services.social_outbox.export",
+                        lambda *a, **k: wrote.append(1) or {"released": True})
+    real = st.set_state
+    monkeypatch.setattr(st, "set_state", lambda li, label, **kw:
+                        1 / 0 if label == "released" else real(li, label, **kw))
+    a, b = pack_item(), pack_item("worship-p1-linkedin", WD_GOOD + " ", "linkedin")
+    R.run_gate_tick(H.NOW)
+    monkeypatch.setattr(st, "set_state", real)
+    R.run_gate_tick(H.later(minutes=5))
+    assert state(a) == state(b) == "released" and wrote == [1]
+    assert not any("missed" in x for x in world.briefs)
+
+
+def test_a_database_fault_on_the_pass_never_drops_a_post(world, monkeypatch):
+    path = post()
+    real = world.db.rule_passes_for
+    monkeypatch.setattr(world.db, "rule_passes_for", lambda fp: 1 / 0)
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "drafted" and world.reviewer.asked == []
+    monkeypatch.setattr(world.db, "rule_passes_for", real)
+    R.run_gate_tick(H.later(minutes=5))
+    assert state(path) == "released"
+
+
+@pytest.mark.parametrize("broken", ["rule_passes_for", "upload_sha", "approvals_for"])
+def test_a_fault_that_starts_mid_run_does_not_cancel_the_week(world, monkeypatch, broken):
+    post()
+    R.run_gate_tick(H.NOW)
+    monkeypatch.setattr(C, "_brief", lambda *a, **k: None)
+    real, n = getattr(world.db, broken), []
+
+    def flaky(x):
+        n.append(x)
+        return real(x) if len(n) == 1 else 1 / 0              # fine at the start, then down
+    monkeypatch.setattr(world.db, broken, flaky)
+    if broken == "approvals_for":                             # only read for unproven posts
+        world.db.rule_passes.clear()
+    assert C.run_checker(H.NOW)["pulled_back"] == []
 
 
 def test_a_reviewer_outage_stops_the_tick_after_three_tries(world):
