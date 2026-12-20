@@ -277,9 +277,10 @@ class MemoryGateDB:
             if self.claims[fp]["post_id"] is None:
                 self.claims[fp]["post_id"] = post_id
 
-    def drop_claim(self, fp: str) -> None:
+    def drop_claim(self, fp: str, claimed_at: datetime) -> None:
         with self._lock:
-            if (self.claims.get(fp) or {}).get("post_id", "") is None:
+            row = self.claims.get(fp)
+            if row and row["post_id"] is None and row["claimed_at"] == claimed_at:
                 del self.claims[fp]
 
     def max_sign_count(self) -> int:
@@ -433,8 +434,10 @@ class PgGateDB:
         self._x("UPDATE social_gate_claims SET post_id = %s WHERE fingerprint = %s AND "
                 "post_id IS NULL", (post_id, fp))
 
-    def drop_claim(self, fp: str) -> None:
-        self._x("DELETE FROM social_gate_claims WHERE fingerprint = %s AND post_id IS NULL", (fp,))
+    def drop_claim(self, fp: str, claimed_at: datetime) -> None:
+        # Only the claim that was read: never one another run has taken since.
+        self._x("DELETE FROM social_gate_claims WHERE fingerprint = %s AND post_id IS NULL "
+                "AND claimed_at = %s", (fp, claimed_at))
 
     def max_sign_count(self) -> int:
         rows = self._q("SELECT COALESCE(MAX(sign_count), 0) FROM social_gate_sign_counts")

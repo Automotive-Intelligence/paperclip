@@ -195,11 +195,13 @@ def test_pg_a_post_is_claimed_once(pg):
     assert pg.post_claim("f" * 64) is None
     assert pg.claim_post("f" * 64, "i1", H.NOW) is True
     assert pg.claim_post("f" * 64, "i2", H.NOW) is False
-    pg.drop_claim("f" * 64)
+    pg.drop_claim("f" * 64, H.later(minutes=1))              # another run's claim: kept
+    assert pg.post_claim("f" * 64) is not None
+    pg.drop_claim("f" * 64, pg.post_claim("f" * 64)["claimed_at"])
     assert pg.claim_post("f" * 64, "i3", H.NOW) is True
     pg.set_claim_post("f" * 64, "post1")
     pg.set_claim_post("f" * 64, "post2")                     # the first id stays
-    pg.drop_claim("f" * 64)                                  # a sent post keeps its claim
+    pg.drop_claim("f" * 64, H.NOW)                           # a sent post keeps its claim
     row = pg.post_claim("f" * 64)
     assert (row["item_id"], row["post_id"]) == ("i3", "post1")
     assert H.NOW - row["claimed_at"] == H.NOW - H.NOW

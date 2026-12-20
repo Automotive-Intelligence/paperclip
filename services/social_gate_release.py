@@ -386,19 +386,17 @@ def release_pack(brand: str, week: str, pack: str, *, now: Optional[datetime] = 
         return {"released": False, "reason": f"{len(missing)} item(s) not cleared yet"}
     if by_rules:
         # Time has passed since each item was cleared: run the rules again.
-        bad = []
         for li in members:
-            p = rules.rules_pass_for(li.fingerprint)
+            p = next(iter(db.rule_passes_for(li.fingerprint)), None)     # a fault raises
             if p is None:
                 continue                            # signed by Michael on the approval page
             v = rules.check_item(li, reviewed=p.get("rules_version") == rules.RULES_VERSION)
             if v.ok is not True:
                 store.set_state(li, "returned", note="rules: " + "; ".join(v.reasons))
-                bad.append(f"{li.item_id}: {'; '.join(v.reasons)}")
                 li.packet["state"] = "returned"
-        if bad:
-            _brief(f"{len(bad)} {brand} item(s) failed the release rules and were left out of "
-                   "their pack", f"gate:pack-dropped:{key}:{len(bad)}", " | ".join(bad)[:1500])
+                _brief(f"A {brand} item failed the release rules and was left out of its pack",
+                       f"gate:pack-dropped:{li.fingerprint}",
+                       f"{li.item_id}: {'; '.join(v.reasons)}")
         members = [li for li in members if li.state != "returned"]
         if not members:
             return {"released": False, "reason": "no item in the pack still passes"}
@@ -446,14 +444,16 @@ def submit_zernio(li: store.LoadedItem) -> Dict[str, Any]:
             media.append({"url": url, "type": img.get("type") or "image"})
         if media:
             body["mediaItems"] = media
-        if not db.claim_post(li.fingerprint, li.item_id, _now()):
+        claimed_at = _now()
+        if not db.claim_post(li.fingerprint, li.item_id, claimed_at):
             raise GateRefused("another run is already sending this item")
         try:
             res = zernio_lock.create_post(body)
         except ServiceCallError as e:
             code = e.error.status_code
-            if isinstance(e, zernio_lock.ZernioLockRefused) or (code and 400 <= code < 500):
-                db.drop_claim(li.fingerprint)          # certainly not created
+            if isinstance(e, zernio_lock.ZernioLockRefused) or (
+                    code and 400 <= code < 500 and code not in (408, 409)):
+                db.drop_claim(li.fingerprint, claimed_at)     # certainly not created
             if code in (400, 422):
                 raise CreateRejected(f"Zernio refused it ({code})")
             raise
@@ -490,20 +490,21 @@ class CreateRejected(GateRefused):
 
 
 def _find_at_zernio(li: store.LoadedItem) -> str:
-    """The id of this exact item among Zernio's waiting posts, or "" when it certainly
+    """The id of this exact item among Zernio's waiting and scheduled posts, or "" when it certainly
     isn't there. Used when a create call broke off without an answer."""
     from services.social_gate_checker import _posts
     from tools import zernio_lock
     profile = str((li.packet.get("zernio") or {}).get("profile_id") or "")
-    posts, complete = _posts(zernio_lock.list_profile_posts(profile, "pending_approval"))
-    for p in posts:
-        try:
-            if _zernio_copy_fingerprint(p) == li.fingerprint:
-                return str(p.get("_id") or "")
-        except Exception:  # noqa: BLE001 - some other post the gate can't read
-            continue
-    if not complete:
-        raise GateRefused("Zernio has more waiting posts than one page")
+    for status in ("scheduled", "pending_approval"):
+        posts, complete = _posts(zernio_lock.list_profile_posts(profile, status))
+        for p in posts:
+            try:
+                if _zernio_copy_fingerprint(p) == li.fingerprint:
+                    return str(p.get("_id") or "")
+            except Exception:  # noqa: BLE001 - some other post the gate can't read
+                continue
+        if not complete:
+            raise GateRefused(f"Zernio has more {status} posts than one page")
     return ""
 
 
@@ -543,7 +544,7 @@ def release_by_rules(li: store.LoadedItem, now: Optional[datetime] = None) -> Di
             if post_id:
                 db.set_claim_post(li.fingerprint, post_id)
             else:
-                db.drop_claim(li.fingerprint)
+                db.drop_claim(li.fingerprint, claim["claimed_at"])
                 claim = None
     if claim is not None:
         try:

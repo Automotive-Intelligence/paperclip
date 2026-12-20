@@ -51,7 +51,7 @@ import yaml
 logger = logging.getLogger(__name__)
 
 RULES_RELEASE_ON = True
-RULES_VERSION = "2026-12-20.3"
+RULES_VERSION = "2026-12-20.4"
 ROADS = ("zernio", "export")
 
 # Rule 2. brand key -> its own picture library (tools/fal_assets BRAND_COLLECTIONS).
@@ -112,7 +112,9 @@ _DASH = re.compile("[\u2013\u2014]")
 _LINK = re.compile(r"(?:https?://|www\.)[^\s<>\"')\]]+"
                    r"|(?<![\w@.-])(?:[\w-]+\.)+[^\W\d_]{2,24}(?![\w.-]*\w@)\b(?:/[^\s<>\"')\]]*)?",
                    re.I)
-_FILE = re.compile(r"\.(?:js|pdf|csv|xlsx?|docx?|png|jpe?g)$", re.I)     # "report.pdf" is a file
+# A bare file name ("report.pdf", "Node.js"): one word and an ending. Anything with a
+# path, "http", "www." or a second dot is a link, whatever it ends in.
+_FILE = re.compile(r"[\w-]+\.(?:js|pdf|csv|xlsx?|docx?|png|jpe?g)", re.I)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.\w+")
 _PHONE = re.compile(r"(?<![\d.,$])(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}(?!\d)")
 _WHO = (r"(?:dealers|dealerships|stores|rooftops|customers|clients|businesses|companies|shops|"
@@ -130,7 +132,11 @@ _FIGURE = re.compile(
     r"|\b\d[\d,]*\+?\s+(?:more|extra|additional|new)\s+" + _WHO + r"\b"
     r"|\b\d[\d,]*\s+(?:\w+\s+)?" + _WHO + r"\s+(?:already|use|trust|rely|switched|love|agree|"
     r"recovered|booked|saved|generated|won|closed|captured)\b"
-    r"|\b(?:\d+|\w+)\s+out of\s+(?:\d+|ten|five|four|three)\b"
+    r"|\b(?:\d+|one|two|three|four|five|six|seven|eight|nine)\s+out of\s+"
+    r"(?:every\s+)?(?:\d+|ten|five|four|three)\b(?!-)"
+    r"|\b(?:one|two|three|\d+) in (?:\d+|three|four|five|ten)\s+" + _WHO + r"\b"
+    r"|\b(?:hundreds?|thousands?|dozens?)\s+(?:of\s+)?" + _WHO + r"\b"
+    r"|\b(?:double|triple)[sd]?\s+your\b"
     r"|\b(?:half|one in \w+|two[- ]thirds|three[- ]quarters|(?:a|the) majority)\s+of\s+"
     r"(?:all\s+|the\s+)?" + _WHO + r"\b",
     re.I)
@@ -145,10 +151,11 @@ _CLAIM = re.compile(
     r"|#1\s+(?:choice|pick|provider|agency|platform|solution|tool|rated|in)\b|\brisk[- ]free\b|\bget rich\b|\bpassive income\b", re.I)
 # "Comment AUDIT", "reply 'YES'": a keyword nothing is listening for. Case matters here.
 _KEYWORD = re.compile(r"""\b(?:[Cc]omment|COMMENT|[Rr]eply|[Tt]ext)\s+(?:with\s+)?"""
-                      r"""(?:the word\s+)?(?:[A-Z]{3,}\b|["'\u201c][^"'\u201d\n]{2,20}["'\u201d])""")
+                      r"""(?:the word\s+)?(?:(?!ASAP\b)[A-Z]{3,}\b|["'\u201c][^"'\u201d\n]{2,20}["'\u201d])"""
+                      r"""(?=\s*(?:$|[.!?,:;\n]|(?:for|to|and|below|if|now)\b))""")
 # A promise to answer a DM or a comment. Nothing answers those.
 _UNWIRED = re.compile(
-    r"\bDMs?\b|\b(?:send|drop|shoot)\s+(?:us|me)\s+a\s+(?:dm|message)\b"
+    r"\bDMs?\b|\b(?:message|text)\s+us\b|\b(?:send|drop|shoot)\s+(?:us|me)\s+a\s+(?:dm|message)\b"
     r"|\bcomment\b[^.\n]{0,40}\b(?:below|and (?:i|we)|to get)\b", re.I)
 
 
@@ -207,7 +214,7 @@ def text_problems(brand: str, cfg: Dict[str, Any], platform: str, text: Any,
     if _other_alphabet(whole):
         out.append("it uses letters from another alphabet")
     links = {_link_key(m.group(0)) for m in _LINK.finditer(whole)
-             if not _FILE.search(m.group(0))}
+             if not _FILE.fullmatch(m.group(0))}
     for bad in sorted(links - allowed_links(cfg)):
         out.append(f"it links to {bad}, which isn't an approved link for this brand")
     plain = _LINK.sub(" ", whole)

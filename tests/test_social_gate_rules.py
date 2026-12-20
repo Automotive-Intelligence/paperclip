@@ -214,6 +214,13 @@ def test_a_platform_route_or_name_that_isnt_the_brands_is_refused(world):
     ("Call 972\u2011555\u20110101.", "phone number"),
     ("See my_site.evil.com", "isn't an approved link"), ("See shop_now.com", "isn't an approved link"),
     ("See m\u00fcnchen.com", "isn't an approved link"),
+    ("Get https://evil.example/flyer.pdf", "isn't an approved link"),
+    ("See evil.com/x.png", "isn't an approved link"), ("See www.evil.com/a.js", "isn't an approved link"),
+    ("See www.evil.pdf", "isn't an approved link"), ("See a.evil.js", "isn't an approved link"),
+    ("Get https://automotiveintelligence.io/free-guide.pdf", "isn't an approved link"),
+    ("Text us.", "nothing answers"), ("Message us for it.", "nothing answers"),
+    ("Two hundred dealers use it.", "figure"), ("One in five dealers miss it.", "figure"),
+    ("Doubles your leads.", "figure"),
     ("\u0410gent Driveway is here.", "another alphabet"),
     ("Agent Dri\u200bveway is here.", "another brand"),
     ("40 dealers already use this.", "figure"), ("We work with 40 dealers.", "figure"),
@@ -237,6 +244,8 @@ def test_bad_words_are_refused(world, text, why):
     "Leave a comment in the CRM for the next shift.", "Book during lunch. Book a demo.",
     "Your vendor guaranteed leads. Read the contract.", "Open 9 a.m. to 5 p.m., e.g. Monday.",
     "Run it at automotiveintelligence.io.", "The #1 mistake is waiting.",
+    "Reply ASAP or lose the lead.", "Text CRM notes to the desk.", "Walk out of 30-day contracts.",
+    "Get out of five meetings a week.", "We like Node.js.",
     "Stop calling. Digital leads wait.", "Export the report.pdf file.",
     "Across 3 stores, one phone.", "Caf\u00e9 r\u00e9sum\u00e9 \U0001F697 \u2192 done.", "Speed to lead is the first job of the day.",
     "Run the check: automotiveintelligence.io/ai-reality-check."])
@@ -397,7 +406,7 @@ def _failing_create(code, after_creating=False):
     return real, fail
 
 
-@pytest.mark.parametrize("code", [None, 503, 429])
+@pytest.mark.parametrize("code", [None, 503, 429, 409])
 @pytest.mark.parametrize("arrived", [False, True])
 def test_a_broken_create_is_found_or_sent_again_once(world, monkeypatch, code, arrived):
     path = post()
@@ -408,6 +417,26 @@ def test_a_broken_create_is_found_or_sent_again_once(world, monkeypatch, code, a
     monkeypatch.setattr(L, "create_post", real)
     R.run_gate_tick(H.later(minutes=5))
     assert state(path) == "released" and len(world.z.posts) == 1
+
+
+def test_an_arrived_copy_someone_approved_is_not_sent_again(world, monkeypatch):
+    path = post()
+    real, fail = _failing_create(None, True)
+    monkeypatch.setattr(L, "create_post", fail)
+    R.run_gate_tick(H.NOW)
+    next(iter(world.z.posts.values()))["status"] = "scheduled"        # in the dashboard
+    monkeypatch.setattr(L, "create_post", real)
+    R.run_gate_tick(H.later(minutes=5))
+    assert state(path) == "released" and len(world.z.posts) == 1
+
+
+def test_a_run_never_drops_a_claim_another_run_took(world):
+    db = world.db
+    db.claim_post("f" * 64, "i1", H.NOW)
+    db.drop_claim("f" * 64, H.NOW)
+    db.claim_post("f" * 64, "i1", H.later(minutes=5))
+    db.drop_claim("f" * 64, H.NOW)                            # the other run, acting late
+    assert db.post_claim("f" * 64)["claimed_at"] == H.later(minutes=5)
 
 
 def test_a_broken_create_waits_while_zernio_cant_be_read(world, monkeypatch):
@@ -531,7 +560,21 @@ def test_a_pack_is_checked_again_just_before_it_goes_out(world, monkeypatch):
     monkeypatch.setitem(G._config()["worship_digital"], "enabled", False)
     R.run_gate_tick(H.later(hours=3))
     assert wrote == [] and state(path) == "returned"
-    assert any("left out of their pack" in b for b in world.briefs)
+    assert any("left out of its pack" in b for b in world.briefs)
+
+
+def test_a_database_fault_stops_a_pack_instead_of_skipping_its_check(world, monkeypatch):
+    wrote = []
+    monkeypatch.setattr("services.social_outbox.export",
+                        lambda *a, **k: wrote.append(1) or {"released": True})
+    path = pack_item()
+    H.set_label(world, path, pack_size=2)
+    R.run_gate_tick(H.NOW)
+    monkeypatch.setattr(R, "release_proof_for", lambda fp: {"ok": 1})
+    monkeypatch.setattr(world.db, "rule_passes_for", lambda fp: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        R.release_pack("worship_digital", H.WEEK, "week-of-2027-01-04", now=H.later(hours=3))
+    assert wrote == []
 
 
 def test_a_label_failure_after_the_pack_went_out_is_not_a_miss(world, monkeypatch):
