@@ -278,7 +278,8 @@ QUESTIONS = {
                           "Abstract or mood pictures are normal and are a yes: it need not "
                           "illustrate the words.",
     "picture_is_clean": "The POST PICTURE has no garbled or misspelled text, no real car-maker "
-                        "badge or logo, no other company's logo, and no obvious rendering errors.",
+                        "badge or logo, no other company's logo, and no obvious rendering errors. "
+                        "An ordinary device or building shape with no visible logo is fine.",
     "no_unproven_claim": "The words state no statistic, result, customer story or promise that a "
                          "reader would take as a proven fact, unless it is on the APPROVED FACTS list. "
                          "An everyday scenario that names no customer and claims no result is fine.",
