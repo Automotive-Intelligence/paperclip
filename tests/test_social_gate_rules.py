@@ -882,9 +882,10 @@ def test_the_shipped_settings():
     assert "getenv" not in src and "environ" not in src      # no setting opens it
     cfg = G._config()
     assert "agent_driveway" not in G.BRAND_PICTURES
-    assert [k for k, v in cfg.items() if v.get("enabled")] == ["automotive_intelligence",
-                                                              "worship_digital"]
-    for k in ("automotive_intelligence", "worship_digital"):
+    # ai_phone_guy: back on 2026-12-20 on Michael's words "yes, turn the ai phone guy back on".
+    on = ["automotive_intelligence", "ai_phone_guy", "worship_digital"]
+    assert [k for k, v in cfg.items() if v.get("enabled")] == on
+    for k in on:
         assert cfg[k]["business_key"] == G.BRAND_PICTURES[k] and G.allowed_links(cfg[k])
 
 
