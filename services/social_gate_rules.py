@@ -51,7 +51,7 @@ import yaml
 logger = logging.getLogger(__name__)
 
 RULES_RELEASE_ON = True
-RULES_VERSION = "2026-12-20.4"
+RULES_VERSION = "2026-12-20.5"
 ROADS = ("zernio", "export")
 
 # Rule 2. brand key -> its own picture library (tools/fal_assets BRAND_COLLECTIONS).
@@ -150,9 +150,11 @@ _CLAIM = re.compile(
     r"|\b(?:we|we're|we are)\s+the\s+(?:first|only|best|leading|number one|#1)\b"
     r"|#1\s+(?:choice|pick|provider|agency|platform|solution|tool|rated|in)\b|\brisk[- ]free\b|\bget rich\b|\bpassive income\b", re.I)
 # "Comment AUDIT", "reply 'YES'": a keyword nothing is listening for. Case matters here.
-_KEYWORD = re.compile(r"""\b(?:[Cc]omment|COMMENT|[Rr]eply|[Tt]ext)\s+(?:with\s+)?"""
-                      r"""(?:the word\s+)?(?:(?!ASAP\b)[A-Z]{3,}\b|["'\u201c][^"'\u201d\n]{2,20}["'\u201d])"""
-                      r"""(?=\s*(?:$|[.!?,:;\n]|(?:for|to|and|below|if|now)\b))""")
+_WORD = r"""(?:with\s+)?(?:the word\s+)?(?:(?!ASAP\b)[A-Z]{3,}\b|["'\u201c][^"'\u201d\n]{2,20}["'\u201d])"""
+_KEYWORD = re.compile(
+    r"\b(?:[Cc]omment|COMMENT|[Rr]eply|REPLY)\s+" + _WORD +
+    # "Text CRM notes to the desk" is advice, so "text" also needs what follows a keyword.
+    r"|\b[Tt]ext\s+" + _WORD + r"(?=\s*(?:$|[.!?,:;\n]|(?:for|to|and|below|if|now)\b))")
 # A promise to answer a DM or a comment. Nothing answers those.
 _UNWIRED = re.compile(
     r"\bDMs?\b|\b(?:message|text)\s+us\b|\b(?:send|drop|shoot)\s+(?:us|me)\s+a\s+(?:dm|message)\b"

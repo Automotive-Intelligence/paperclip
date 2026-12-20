@@ -218,6 +218,12 @@ def test_a_platform_route_or_name_that_isnt_the_brands_is_refused(world):
     ("See evil.com/x.png", "isn't an approved link"), ("See www.evil.com/a.js", "isn't an approved link"),
     ("See www.evil.pdf", "isn't an approved link"), ("See a.evil.js", "isn't an approved link"),
     ("Get https://automotiveintelligence.io/free-guide.pdf", "isn't an approved link"),
+    ("Comment AUDIT \U0001F447", "nothing answers"), ("Comment AUDIT here.", "nothing answers"),
+    ("Comment AUDIT with your store name.", "nothing answers"),
+    ('Comment "AUDIT" in the replies.', "nothing answers"),
+    ("Comment GUIDE I'll send it over.", "nothing answers"),
+    ("Comment AUDIT - we'll send it.", "nothing answers"),
+    ("Reply GUIDE \U0001F447", "nothing answers"), ("Text AUDIT to start.", "nothing answers"),
     ("Text us.", "nothing answers"), ("Message us for it.", "nothing answers"),
     ("Two hundred dealers use it.", "figure"), ("One in five dealers miss it.", "figure"),
     ("Doubles your leads.", "figure"),
@@ -415,6 +421,23 @@ def test_a_broken_create_is_found_or_sent_again_once(world, monkeypatch, code, a
     R.run_gate_tick(H.NOW)
     assert approvals(world.z) == []
     monkeypatch.setattr(L, "create_post", real)
+    R.run_gate_tick(H.later(minutes=5))
+    assert state(path) == "released" and len(world.z.posts) == 1
+
+
+def test_a_copy_approved_between_the_two_reads_is_still_found(world, monkeypatch):
+    path = post()
+    real, fail = _failing_create(None, True)
+    monkeypatch.setattr(L, "create_post", fail)
+    R.run_gate_tick(H.NOW)
+    monkeypatch.setattr(L, "create_post", real)
+    listing, held = L.list_profile_posts, next(iter(world.z.posts.values()))
+
+    def race(profile, status):
+        if status == "pending_approval":
+            held["status"] = "scheduled"                      # approved just before this read
+        return listing(profile, status)
+    monkeypatch.setattr(L, "list_profile_posts", race)
     R.run_gate_tick(H.later(minutes=5))
     assert state(path) == "released" and len(world.z.posts) == 1
 

@@ -495,7 +495,8 @@ def _find_at_zernio(li: store.LoadedItem) -> str:
     from services.social_gate_checker import _posts
     from tools import zernio_lock
     profile = str((li.packet.get("zernio") or {}).get("profile_id") or "")
-    for status in ("scheduled", "pending_approval"):
+    # In this order: a copy approved between the two reads is still seen in the second.
+    for status in ("pending_approval", "scheduled"):
         posts, complete = _posts(zernio_lock.list_profile_posts(profile, status))
         for p in posts:
             try:
