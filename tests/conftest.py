@@ -93,6 +93,10 @@ def _offline_social_gate(monkeypatch):
     monkeypatch.setattr(st, "_gh_read", fake.read)
     monkeypatch.setattr(st, "_gh_list", fake.list)
     monkeypatch.setattr(st, "_gh_write", fake.write)
+    # Tests of the passkey road run with the release rules off; tests of the rules
+    # turn them on. test_social_gate_rules.py asserts the shipped value.
+    from services import social_gate_rules as gr
+    monkeypatch.setattr(gr, "RULES_RELEASE_ON", False)
     db = gdb.MemoryGateDB()
     monkeypatch.setattr(gdb, "_DB", db)
     st.forget_loaded()

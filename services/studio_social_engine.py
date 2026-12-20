@@ -35,7 +35,7 @@ import yaml
 
 from services.social_load_service import run_social_load
 from services.studio_social_gates import (
-    conversion_review, iris_review, sanitize_posts, scrutineer_review,
+    conversion_review, fix_against_rules, iris_review, sanitize_posts, scrutineer_review,
 )
 from services.studio_social_generate import generate_posts
 from services.studio_social_publish import build_jobs, resolve_accounts
@@ -191,6 +191,8 @@ def produce_brand(brand_cfg: dict, week_monday: str) -> Dict[str, Any]:
     kept = scrutineer_review(kept, brand_cfg)["posts"]
     kept = conversion_review(kept, brand_cfg)["posts"]
     kept = sanitize_posts(kept)
+    ruled = fix_against_rules(kept, brand_cfg)
+    kept, dropped = ruled["posts"], dropped + ruled["dropped"]
     return {"kept": kept, "media_bytes": media_bytes, "dropped": dropped,
             "stamps": list(GATE_STAMPS)}
 
@@ -226,9 +228,8 @@ def schedule_brand(brand_cfg: dict, produced: Dict[str, Any], week_monday: str,
     """APPROVAL GATE, step 2: nothing is posted or exported from here. On commit,
     each kept post becomes one PACKET per platform item in avo-telemetry
     (studio_packets/<brand>/<week>/<item-id>.json), with its reviewed image next to
-    it and a review request for Iris. The gate's tick submits Zernio items as
-    pending_approval once Iris passes them, and Michael approves each item on the
-    approval page. Export items become a pack only when every item is approved."""
+    it. The gate's tick then checks each item against every release rule
+    (services/social_gate_rules.py) and releases it or drops it. Nobody is asked."""
     from tools.studio_publish import STAGGER
     from tools.social_load import PostJob, final_zernio_body
     brand_key = brand_cfg.get("brand_key") or brand_cfg["business_key"]
@@ -321,7 +322,7 @@ def _batch_md(week_monday: str, per_brand: Dict[str, Any]) -> str:
             for plat, text in post["platforms"].items():
                 lines.append(f"\n### {plat}\n{text}")
         if b.get("dropped"):
-            lines.append("\n> Dropped (Iris fail): " +
+            lines.append("\n> Dropped: " +
                          "; ".join(f"{d['key']} ({d['reason']})" for d in b["dropped"]))
         lines.append("")
     return "\n".join(lines)
@@ -339,7 +340,7 @@ def _receipt_md(week_monday: str, per_brand: Dict[str, Any], commit: bool) -> st
             lines.append(f"- **{cfg['display_name']}**: HELD ({b.get('reason','')})")
         elif b.get("drafted"):
             lines.append(f"- **{cfg['display_name']}**: DRAFTED {b['drafted']} item(s) for "
-                         f"Iris and Michael's approval; skips: {len(b.get('skips', []))}")
+                         f"the automatic release checks; skips: {len(b.get('skips', []))}")
         else:
             n = sum(1 for r in b.get("scheduled", []) if r.get("action") in ("scheduled", "dry-run"))
             lines.append(f"- **{cfg['display_name']}**: {'SCHEDULED' if commit else 'DRY-RUN'} "
@@ -404,7 +405,7 @@ def run_week(*, brands: Optional[List[str]] = None, commit: bool = False,
                                "kept": [], "dropped": [], "stamps": []}
             continue
         if not produced["kept"]:
-            per_brand[bkey] = {"cfg": bcfg, "held": True, "reason": "all posts dropped at Iris",
+            per_brand[bkey] = {"cfg": bcfg, "held": True, "reason": "every post failed its checks",
                                "kept": [], "dropped": produced["dropped"], "stamps": []}
             continue
         try:

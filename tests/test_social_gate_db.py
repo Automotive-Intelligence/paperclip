@@ -165,3 +165,23 @@ def test_pg_registration_rows_carry_their_window_id(pg):
     rows = pg.registrations_all()
     assert [(r["credential_id"], r["window_id"]) for r in rows] == [("c1", "w-old"),
                                                                     ("c2", "w-new")]
+
+
+# --------------------------------------------------------------------------- rule passes
+def test_pg_rule_passes_round_trip_and_are_append_only(pg, pg_url, monkeypatch):
+    from services.database import DatabaseError
+    row = {"fingerprint": "f" * 64, "road": "zernio", "item_id": "b-p1-x", "brand": "b",
+           "week": H.WEEK, "image_sha256": "a" * 64, "rules_version": "v"}
+    with pytest.raises(gdb.GateDBError):
+        pg.insert_rule_pass(row, H.NOW)
+    monkeypatch.setattr(gdb, "_only_from_release_by_rules", lambda: None)
+    pg.insert_rule_pass(row, H.NOW)
+    pg.insert_rule_pass(row, H.NOW)                          # the same item is one row
+    assert len(pg.rule_passes_for("f" * 64)) == 1
+    assert pg.rule_passes_for_image("a" * 64)[0]["item_id"] == "b-p1-x"
+    assert pg.rule_pass_count("b", H.WEEK) == 1 and pg.rule_pass_count("b", "other") == 0
+    for stmt in ("UPDATE social_gate_rule_passes SET brand = 'c'",
+                 "DELETE FROM social_gate_rule_passes", "TRUNCATE social_gate_rule_passes"):
+        with pytest.raises(DatabaseError, match="append-only"):
+            _sql(pg_url, stmt)
+    assert pg.rule_pass_count("b", H.WEEK) == 1

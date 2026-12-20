@@ -3,8 +3,8 @@
 Studio Social approval gate, step 2, section 6 (A4, G5, S3, S2-D).
 
   * Profiles are listed LIVE from Zernio every run, never from config (G5).
-  * Any scheduled Zernio post WITHOUT a verified approval record for its current
-    fingerprint is pulled back to draft. That includes a post approved in the
+  * Any scheduled Zernio post WITHOUT a release proof (the release rules passed it,
+    or a verified approval) for its current fingerprint is pulled back to draft. That includes a post approved in the
     Zernio dashboard, by anyone, Michael included: he approves on the page only.
   * The fingerprint is worked out from Zernio's own copy of the post. Its media
     must be URLs the lock uploaded and recorded with their hashes (S2-2).
@@ -68,12 +68,12 @@ def post_fingerprint(post: Dict[str, Any], profile_id: str) -> str:
 
 
 def is_proven(post: Dict[str, Any], profile_id: str) -> bool:
-    from services.social_gate_release import verified_approval_for
+    from services.social_gate_release import release_proof_for
     try:
         fp = post_fingerprint(post, profile_id)
     except Exception:  # noqa: BLE001 - unreadable or unfingerprintable is unproven
         return False
-    return verified_approval_for(fp) is not None
+    return release_proof_for(fp) is not None
 
 
 def pull_back_to_draft(post: Dict[str, Any]) -> Dict[str, Any]:

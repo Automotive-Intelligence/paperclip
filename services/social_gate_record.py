@@ -8,8 +8,9 @@ Nothing from paperclip becomes public, or ready for someone to post, unless its
 gate record is complete:
   1. an Iris pass that names the SHA-256 fingerprint of that exact image;
   2. the item's fingerprint (services/social_gate_fingerprint.py);
-  3. Michael's approval of that same fingerprint, signed with his passkey on the
-     approval page (step 2, Variant A). Never in the Zernio dashboard: a dashboard
+  3. a release proof for that same fingerprint: the release rules passed it
+     (services/social_gate_rules.py, Dec 20, 2026), or Michael signed it with his
+     passkey on the approval page (step 2, Variant A). Never in the Zernio dashboard: a dashboard
      approval is pulled back by the checker.
 
 THE RECORD FORMAT the lock checks for a Zernio create (R5):
@@ -124,8 +125,8 @@ def export_release_problems(brand: str, items: List[Dict[str, Any]],
         if loaded is None or loaded.road != "export":
             problems.append(f"{label}: no packet for this exact item")
             continue
-        if not loaded.iris_ok:
+        if not store.picture_ok(loaded):
             problems.append(f"{label}: {loaded.iris_problem}")
-        if release.verified_approval_for(fp) is None:
-            problems.append(f"{label}: no approval from Michael of this fingerprint")
+        if release.release_proof_for(fp) is None:
+            problems.append(f"{label}: the release rules haven't passed it")
     return problems

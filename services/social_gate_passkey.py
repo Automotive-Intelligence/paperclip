@@ -56,8 +56,10 @@ PINNED_CREDENTIAL: Optional[Dict[str, str]] = None
 # TP's word that it was him. Until then no approval counts.
 PIN_CONFIRMED_BY_TP = False
 
-# S2-A: the one-time registration window. Open in code until a key is pinned.
-REGISTRATION_WINDOW_OPEN = True
+# S2-A: the one-time registration window. CLOSED Dec 20, 2026: posts are released by
+# the release rules (services/social_gate_rules.py), not by a person, so no key is
+# needed. Reopening takes a code change here AND a new window id below.
+REGISTRATION_WINDOW_OPEN = False
 # Q1: which window the log rows belong to. Only this window's rows count. After
 # the window closes at run time (MAX_VERIFY_FAILURES), reopening takes a code
 # change to a NEW id; old rows then count for nothing.

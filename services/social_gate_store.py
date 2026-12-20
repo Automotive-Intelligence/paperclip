@@ -229,6 +229,13 @@ def iris_problem(verdict: Any, image_shas: List[str]) -> str:
     return ""
 
 
+def picture_ok(li: LoadedItem) -> bool:
+    """The picture was checked: by Iris for these exact bytes, or by the release rules
+    for this exact item (its fingerprint holds the picture's SHA-256)."""
+    from services.social_gate_rules import rules_pass_for
+    return li.iris_ok or rules_pass_for(li.fingerprint) is not None
+
+
 def load_item(path: str) -> LoadedItem:
     """Read one packet, its images and its Iris verdict from avo-telemetry, and work
     out the fingerprint and the Iris match from scratch (D1)."""
@@ -295,7 +302,7 @@ def record_for_zernio_body(body: Dict[str, Any], media: List[Dict[str, str]]
             return {"iris_verdict": "not_required", "image_sha256": "",
                     "packet_fingerprint": li.fingerprint, "post_id": li.item_id,
                     "profile_id": profile}
-        return {"iris_verdict": "pass" if li.iris_ok else (li.iris_problem or "missing"),
+        return {"iris_verdict": "pass" if picture_ok(li) else (li.iris_problem or "missing"),
                 "image_sha256": li.image_shas[0] if li.image_shas else "",
                 "packet_fingerprint": li.fingerprint, "post_id": li.item_id,
                 "profile_id": profile}

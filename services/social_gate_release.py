@@ -13,6 +13,11 @@ It runs only after a valid passkey signature for the item's CURRENT fingerprint,
 worked out from the packet and the exact bytes paperclip just read (D1). The
 challenge is worked out again here, never taken from the browser (A1).
 
+release_by_rules() is the second door, and the everyday one since Dec 20, 2026: a post
+or pack item goes out when every rule in services/social_gate_rules.py passes, and
+nobody is asked. An item that fails is dropped with its reasons. Replies to people
+never use it.
+
 AT EVERY MOVE (submit, release, send, Zernio approve) the gate works out again,
 from scratch: the fingerprint from the packet and the bytes it is about to send,
 the Iris match against those bytes, and the approval record for that fingerprint,
@@ -29,6 +34,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from services import social_gate_fingerprint as F
 from services import social_gate_passkey as passkey
+from services import social_gate_rules as rules
 from services import social_gate_store as store
 from services.social_gate_db import NONCE_TTL, get_db
 
@@ -88,6 +94,12 @@ def verified_approval_for(fp: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def release_proof_for(fp: str) -> Optional[Dict[str, Any]]:
+    """Why this exact item may go out: the release rules passed it, or Michael signed
+    it. None means it may not."""
+    return rules.rules_pass_for(fp) or verified_approval_for(fp)
+
+
 # --------------------------------------------------------------------------- the queue
 def load_open_items(today=None) -> Tuple[List[store.LoadedItem], List[str]]:
     """Every packet not yet closed, loaded fresh. Errors are returned, never hidden."""
@@ -110,7 +122,10 @@ def _dm_expired(li: store.LoadedItem, now: datetime) -> bool:
 
 def is_waiting(li: store.LoadedItem, now: datetime) -> bool:
     """Waiting for Michael: the right state for its road, Iris passed (if it has an
-    image), not expired, not already approved."""
+    image), not expired, not already approved. While the release rules are on, posts
+    and packs never wait for him."""
+    if rules.RULES_RELEASE_ON and li.road in rules.ROADS:
+        return False
     if li.state not in WAITING_STATES.get(li.road, ()):
         return False
     if not li.iris_ok:
@@ -335,9 +350,9 @@ def release_pack(brand: str, week: str, pack: str, *, now: Optional[datetime] = 
         return {"released": False, "reason": "no items in the pack"}
     if any(li.state == "released" for li in members):
         return {"released": False, "reason": "already released"}
-    missing = [li for li in members if verified_approval_for(li.fingerprint) is None]
+    missing = [li for li in members if release_proof_for(li.fingerprint) is None]
     if missing:
-        return {"released": False, "reason": f"{len(missing)} item(s) not approved yet"}
+        return {"released": False, "reason": f"{len(missing)} item(s) not cleared yet"}
     items, images = [], {}
     for li in members:
         e = li.packet.get("export") or {}
@@ -361,8 +376,8 @@ def submit_zernio(li: store.LoadedItem) -> Dict[str, Any]:
     bytes. The images are uploaded through the lock in this run, from the bytes
     just read and hashed, so the lock can fingerprint them itself (S2-2)."""
     from tools import zernio_lock
-    if li.road != "zernio" or not li.iris_ok:
-        raise GateRefused("only a Zernio item with an Iris pass is submitted")
+    if li.road != "zernio" or not store.picture_ok(li):
+        raise GateRefused("only a Zernio item with a checked picture is submitted")
     z = li.packet.get("zernio") or {}
     body = dict(z.get("body") or {})
     with zernio_lock.gate_run():
@@ -382,6 +397,78 @@ def submit_zernio(li: store.LoadedItem) -> Dict[str, Any]:
     return {"submitted": True, "post_id": pid}
 
 
+# --------------------------------------------------------------------------- release by rules
+CHECK_GIVE_UP = timedelta(hours=48)
+MAX_CHECKS_PER_TICK = 8        # keeps a tick inside its 5 minutes
+
+
+def _too_late(li: store.LoadedItem, now: datetime) -> bool:
+    if li.road == "zernio":
+        slot = _parse(li.item.get("slot_utc"))
+        return slot is None or slot - now < SLOT_MIN_LEAD
+    created = _parse(((li.packet.get("history") or [{}])[0] or {}).get("at"))
+    return created is None or now - created > CHECK_GIVE_UP
+
+
+def release_by_rules(li: store.LoadedItem, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Check one post or pack item against every release rule, record the pass, then
+    make the one move its road allows. A failed item is dropped, never forwarded to a
+    person. Raises rules.CheckUnavailable when a rule couldn't run (nothing moves and
+    the next tick tries again) and GateRefused when a move is refused."""
+    from tools import zernio_lock
+    now = now or _now()
+    if rules.RULES_RELEASE_ON is not True or li.road not in rules.ROADS:
+        raise GateRefused("this item isn't released by rules")
+    if li.state in CLOSED_STATES:
+        raise GateRefused("this item is already closed")
+    if _too_late(li, now):
+        store.set_state(li, "returned", note="its time passed before it was cleared")
+        return {"released": False, "dropped": ["its time passed before the checks cleared it"]}
+    passed = rules.rules_pass_for(li.fingerprint)
+    if passed is not None and passed.get("item_id") != li.item_id:
+        store.set_state(li, "returned", note="rules: a copy of an item already cleared")
+        return {"released": False, "dropped": ["it's a copy of an item already cleared"]}
+    if passed is None:
+        verdict = rules.check_item(li, now=now)
+        if verdict.ok is not True:
+            store.set_state(li, "returned", note="rules: " + "; ".join(verdict.reasons))
+            return {"released": False, "dropped": list(verdict.reasons)}
+        get_db().insert_rule_pass({
+            "fingerprint": li.fingerprint, "road": li.road, "item_id": li.item_id,
+            "brand": str(li.packet.get("brand")), "week": str(li.packet.get("week")),
+            "image_sha256": li.image_shas[0], "rules_version": rules.RULES_VERSION}, now)
+        if rules.rules_pass_for(li.fingerprint) is None:
+            raise GateRefused("the rules pass wasn't recorded; nothing moved")
+        store.append_audit({"at": now.isoformat(timespec="seconds"), "road": li.road,
+                            "fingerprint": li.fingerprint, "event": "rules_passed",
+                            "rules": rules.RULES_VERSION})
+    if li.road == "export":
+        if li.state != "approved":
+            store.set_state(li, "approved", note="cleared by the release rules")
+        return {"released": False, "cleared": True}      # the pack goes out when complete
+
+    if not li.packet.get("zernio_post_id"):
+        submit_zernio(li)
+    post_id = str(li.packet.get("zernio_post_id") or "")
+    try:
+        post = zernio_lock.get_post(post_id)
+        post = post.get("post") if isinstance(post.get("post"), dict) else post
+        matches = _zernio_copy_fingerprint(post) == li.fingerprint
+    except Exception as e:  # noqa: BLE001
+        raise GateRefused(f"Zernio's copy can't be checked: {type(e).__name__}")
+    if not matches:
+        raise GateRefused("Zernio's copy of the post isn't what the rules passed")
+    status = str(post.get("status") or "")
+    if status == "pending_approval":
+        zernio_lock.approve_post_by_rules(post_id)
+    elif status != "scheduled":
+        raise GateRefused(f"the Zernio post is {status or 'in an unknown state'}")
+    store.set_state(li, "released", note="cleared by the release rules")
+    store.append_audit({"at": now.isoformat(timespec="seconds"), "road": "zernio",
+                        "fingerprint": li.fingerprint, "event": "released_by_rules"})
+    return {"released": True}
+
+
 # --------------------------------------------------------------------------- the tick
 def _brief(title: str, fingerprint: str, detail: str = "") -> None:
     try:
@@ -392,12 +479,13 @@ def _brief(title: str, fingerprint: str, detail: str = "") -> None:
 
 
 def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Every few minutes: label Iris passes, submit Zernio items, release packs whose
+    """Every few minutes: run the release rules on every open post and pack item and
+    release or drop it (nobody is asked). With the rules off: label Iris passes, submit Zernio items, release packs whose
     items are all approved, expire DM drafts after 24 hours, and push Michael when a
     DM draft waits. Every count is reported; a listing failure is a failure."""
     now = now or _now()
     out: Dict[str, Any] = {"ok": True, "iris_passed": 0, "submitted": 0, "released": 0,
-                           "expired": 0, "errors": []}
+                           "expired": 0, "dropped": 0, "errors": []}
     try:
         items, errors = load_open_items(today=now.date())
     except Exception as e:  # noqa: BLE001
@@ -407,8 +495,38 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
     out["errors"].extend(errors)
     packs = set()
     iris_waiting = 0
+    by_rules = rules.RULES_RELEASE_ON is True
+    checks, reviewer_up = 0, True
+    dropped: Dict[str, List[str]] = {}
     for li in items:
         try:
+            if by_rules and li.road in rules.ROADS:
+                # An approved pack item whose words changed since has no pass: check it again.
+                if li.state in ("drafted", "iris_passed", "submitted") or (
+                        li.state == "approved" and rules.rules_pass_for(li.fingerprint) is None):
+                    if "send_back" in li.iris_problem:
+                        store.set_state(li, "returned", note="Iris sent it back")
+                        continue
+                    fresh = rules.rules_pass_for(li.fingerprint) is None
+                    if fresh and not _too_late(li, now) and (
+                            not reviewer_up or checks >= MAX_CHECKS_PER_TICK):
+                        continue
+                    checks += 1 if fresh else 0
+                    try:
+                        res = release_by_rules(li, now)
+                    except rules.CheckUnavailable as e:
+                        reviewer_up = False
+                        out["errors"].append(f"checks couldn't run: {e}")
+                        continue
+                    if res.get("dropped"):
+                        out["dropped"] += 1
+                        dropped.setdefault(str(li.packet.get("brand")), []).append(
+                            f"{li.item_id}: {'; '.join(res['dropped'])}")
+                    out["released"] += 1 if res.get("released") else 0
+                if li.road == "export" and li.state == "approved":
+                    packs.add((str(li.packet.get("brand")), str(li.packet.get("week")),
+                               str((li.packet.get("export") or {}).get("pack") or "")))
+                continue
             if li.state == "drafted" and li.image_shas and li.iris_problem == "no Iris verdict":
                 created = _parse(((li.packet.get("history") or [{}])[0] or {}).get("at"))
                 if created is not None and now - created > IRIS_WAIT_REPORT:
@@ -441,6 +559,9 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
                 out["released"] += 1
         except Exception as e:  # noqa: BLE001
             out["errors"].append(f"pack {brand}/{pack}: {type(e).__name__}")
+    for brand, why in sorted(dropped.items()):
+        _brief(f"{len(why)} {brand} item(s) failed the release rules and were dropped",
+               f"gate:rules-dropped:{brand}:{now:%Y-%m-%dT%H}", " | ".join(why)[:1500])
     out["iris_waiting_over_24h"] = iris_waiting
     if iris_waiting:
         # Ruling 2: the .iris-request.json files are Iris's queue; a stuck queue shows.
@@ -453,7 +574,8 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
     dm_waiting = sum(1 for li in waiting if li.road == "reply"
                      and (li.packet.get("reply") or {}).get("kind") == "dm")
     out["push"] = push.maybe_push(now, dm_waiting)
-    if sum(counts.values()):
+    # Only when approvals can be given at all: never ask for one that can't be.
+    if sum(counts.values()) and passkey.approvals_enabled():
         _brief(f"{sum(counts.values())} item(s) waiting for your approval: {counts['zernio']} "
                f"post(s), {counts['export']} pack item(s), {counts['reply']} repl(ies)",
                f"gate:waiting:{now.date()}")
