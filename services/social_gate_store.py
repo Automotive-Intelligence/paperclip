@@ -78,7 +78,8 @@ def _gh_list(path: str) -> List[Dict[str, str]]:
     if r.status_code == 404:
         return []
     r.raise_for_status()
-    return [{"name": e.get("name"), "type": e.get("type"), "path": e.get("path")}
+    return [{"name": e.get("name"), "type": e.get("type"), "path": e.get("path"),
+             "sha": e.get("sha")}
             for e in (r.json() or []) if isinstance(e, dict)]
 
 
@@ -250,7 +251,8 @@ def load_item(path: str) -> LoadedItem:
         raise PacketError("packet isn't JSON") from e
     if not isinstance(packet, dict) or packet.get("road") not in F.ROADS:
         raise PacketError("packet has no road")
-    _safe(packet.get("item_id"), "item id")
+    if path != packet_path(packet.get("brand"), packet.get("week"), packet.get("item_id")):
+        raise PacketError("the packet's brand, week and item id don't match where it is filed")
     folder = path.rsplit("/", 1)[0]
     images: Dict[str, bytes] = {}
     for img in packet.get("images") or []:
@@ -315,14 +317,18 @@ def forget_loaded() -> None:
 
 
 # --------------------------------------------------------------------------- listing
-def list_packet_paths(*, weeks_back: int = 3, weeks_ahead: int = 3,
-                      today: Optional[date] = None) -> List[str]:
-    """Every packet in the week folders near today, newest weeks last. A listing
+def list_packet_paths(**kw) -> List[str]:
+    return [p for p, _ in list_packets(**kw)]
+
+
+def list_packets(*, weeks_back: int = 3, weeks_ahead: int = 3,
+                 today: Optional[date] = None) -> List[Tuple[str, str]]:
+    """(path, GitHub's hash of the file) for every packet in the week folders near today, newest weeks last. A listing
     error raises: the caller reports it, never reads it as 'nothing waiting'."""
     today = today or datetime.now(timezone.utc).date()
     lo = (today - timedelta(weeks=weeks_back)).isoformat()
     hi = (today + timedelta(weeks=weeks_ahead + 1)).isoformat()
-    out: List[str] = []
+    out: List[Tuple[str, str]] = []
     for b in _gh_list(PACKET_ROOT):
         if b.get("type") != "dir" or not _SAFE.match(b.get("name") or "") \
                 or b["name"].startswith("_"):
@@ -333,7 +339,8 @@ def list_packet_paths(*, weeks_back: int = 3, weeks_ahead: int = 3,
                 continue
             for f in _gh_list(f"{PACKET_ROOT}/{b['name']}/{wk}"):
                 if f.get("type") == "file" and _is_packet_name(f.get("name") or ""):
-                    out.append(f"{PACKET_ROOT}/{b['name']}/{wk}/{f['name']}")
+                    out.append((f"{PACKET_ROOT}/{b['name']}/{wk}/{f['name']}",
+                                str(f.get("sha") or "")))
     return sorted(out)
 
 

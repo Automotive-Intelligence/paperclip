@@ -1,4 +1,6 @@
 """Test-wide guards."""
+import hashlib
+
 import pytest
 
 
@@ -71,7 +73,8 @@ class FakeTelemetry:
                 continue
             seen.add(name)
             out.append({"name": name, "type": "dir" if "/" in rest else "file",
-                        "path": prefix + name})
+                        "path": prefix + name,
+                        "sha": hashlib.sha1(self.files.get(p, b"")).hexdigest()})
         return out
 
 
@@ -100,6 +103,8 @@ def _offline_social_gate(monkeypatch):
     db = gdb.MemoryGateDB()
     monkeypatch.setattr(gdb, "_DB", db)
     st.forget_loaded()
+    from services import social_gate_release as gr_release
+    gr_release._CLOSED.clear()
     fake.db = db
     yield fake
     st.forget_loaded()

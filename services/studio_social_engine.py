@@ -255,6 +255,7 @@ def schedule_brand(brand_cfg: dict, produced: Dict[str, Any], week_monday: str,
             paths.append(_write_packet({
                 "item_id": iid, "road": "export", "brand": brand_key,
                 "brand_display": brand_cfg["display_name"], "week": week_monday,
+                "pack_size": len(items),
                 "export": {"pack": f"week-of-{week_monday}", "platform": it["platform"],
                            "text": it["text"], "first_comment": it.get("first_comment"),
                            "when": it["when"]},

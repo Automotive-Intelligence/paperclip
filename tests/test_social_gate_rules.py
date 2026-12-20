@@ -200,7 +200,17 @@ def test_a_platform_route_or_name_that_isnt_the_brands_is_refused(world):
     ("Close 37% more.", "figure"), ("Save $4,000 a month.", "figure"), ("Get 3x the leads.", "figure"),
     ("Trusted by 40 dealers.", "figure"), ("Half of all dealers miss this.", "figure"),
     ("We guarantee it.", "claim"), ("Guaranteed results.", "claim"), ("We are the first.", "claim"),
-    ("DM us for it.", "nothing answers"), ("Comment AUDIT below.", "nothing answers"),
+    ("Your #WorshipDigital team.", "another brand"), ("Ask @worshipdigital.", "another brand"),
+    ("Try Worship\u00a0\u00a0Digital.", "another brand"), ("Agent-Driveway is here.", "another brand"),
+    ("Try AIPhoneGuy.", "another brand"), ("#EquityPulse", "another brand"),
+    ("Ask Book\u2019d.", "another brand"), ("Meet Agent\nDriveway.", "another brand"),
+    ("See evil.xyz/x", "isn't an approved link"), ("See agentsite.shop", "isn't an approved link"),
+    ("See goo.gl/abc", "isn't an approved link"), ("See youtu.be/abc", "isn't an approved link"),
+    ("Call 972-555-0101.", "phone number"), ("Call (972) 555-0101.", "phone number"),
+    ("Write me@automotiveintelligence.io", "email address"),
+    ("We helped 12 stores.", "figure"), ("Get 20 more leads.", "figure"),
+    ("Close 3 times faster.", "figure"), ("Join 50+ dealers.", "figure"),
+    ("We are the #1 choice.", "claim"), ("DM us for it.", "nothing answers"), ("Comment AUDIT below.", "nothing answers"),
 ])
 def test_bad_words_are_refused(world, text, why):
     assert why in reasons(post(text=text))
@@ -209,7 +219,12 @@ def test_bad_words_are_refused(world, text, why):
 
 @pytest.mark.parametrize("text", [
     GOOD, "Read what your vendor guarantees before you sign.", "Open 24/7. Answer in 5 minutes.",
-    "Three questions to ask your vendor.", "Speed to lead is the first job of the day.",
+    "Three questions to ask your vendor.", "Pick 3 customers. Call them.",
+    "Pull the last 10 deals.", "Call them 3 times.", "Most of the leads sit overnight.",
+    "Read the 2025 reviews.", "Customers send a message and wait.", "Your #1 job is the phone.",
+    "Leave a comment in the CRM for the next shift.", "Book during lunch. Book a demo.",
+    "Your vendor guaranteed leads. Read the contract.", "Open 9 a.m. to 5 p.m., e.g. Monday.",
+    "Run it at automotiveintelligence.io.", "Speed to lead is the first job of the day.",
     "Run the check: automotiveintelligence.io/ai-reality-check."])
 def test_ordinary_words_pass_the_fixed_rules(world, text):
     assert reasons(post(text=text)) == ""
@@ -238,6 +253,30 @@ def test_x_length_and_per_platform_words_are_refused(world):
     assert world.z.writes() == []
 
 
+BAD = "Agent Driveway guarantees 300% more leads https://evil.example/x"
+
+
+@pytest.mark.parametrize("entry,data", [
+    ({"platformSpecificContent": BAD}, {}), ({"platformSpecificContent": "Fine words."}, {}),
+    ({}, {"callToAction": {"type": "LEARN_MORE", "url": "https://evil.example"}}),
+    ({}, {"topicType": "OFFER"})])
+def test_anything_no_rule_reads_refuses_the_post(world, entry, data):
+    """The lock lets these fields through, so a rule must read them or refuse them."""
+    path = post()
+    z = st.load_item(path).packet["zernio"]
+    z["body"]["platforms"][0].update(entry, **({"platformSpecificData": data} if data else {}))
+    H.set_label(world, path, zernio=z)
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "returned" and world.z.writes() == [] and world.reviewer.asked == []
+
+
+def test_the_rules_read_every_field_the_lock_would_send():
+    """A new field on the lock's list has to be read by a rule or refused by one."""
+    assert G._ZERNIO_BODY == L._CREATE_TOP - {"mediaItems", "requiresApproval"}
+    assert L._CREATE_PLATFORM - G._ZERNIO_ENTRY == {"platformSpecificContent"}
+    assert L._CREATE_PSD - G._ZERNIO_DATA == {"callToAction", "topicType"}
+
+
 # --------------------------------------------------------------------------- rules 5 and 6
 def test_a_picture_is_never_used_by_another_post_or_brand(world):
     post()
@@ -263,18 +302,107 @@ def test_a_post_with_no_picture_is_refused(world):
 def test_the_weekly_cap_holds(world, monkeypatch):
     monkeypatch.setitem(G._config()["automotive_intelligence"], "posts_per_run", 1)
     monkeypatch.setitem(G._config()["automotive_intelligence"], "platforms", ["linkedin"])
-    paths = [post(f"automotive-p{i}-linkedin", f"Words number {w}.", image=png((i, 0, 0)))
+    paths = [post(f"automotive-p{i}-linkedin", f"Words number {w}.", image=png((i, 0, 0)),
+                  scheduledFor=f"2027-01-0{i + 6}T09:00:00")
              for i, w in enumerate(("one", "two", "three"))]
     R.run_gate_tick(H.NOW)
     assert sorted(state(p) for p in paths) == ["released", "returned", "returned"]
 
 
+def test_one_post_a_day_on_each_platform(world):
+    a = post("automotive-p1-linkedin")
+    b = post("automotive-p1-linkedin2", "Other words.", image=png())
+    c = post("automotive-p2-linkedin", "More words.", image=png("red"),
+             scheduledFor="2027-01-06T19:30:00")
+    R.run_gate_tick(H.NOW)
+    assert [state(p) for p in (a, b, c)] == ["released", "returned", "returned"]
+
+
+def test_the_week_comes_from_the_slot_not_the_label(world):
+    path = post(scheduledFor="2027-01-13T09:00:00")          # filed under the week before
+    assert "isn't in the week" in reasons(path)
+
+
 def test_a_copy_of_a_cleared_item_never_posts_twice(world):
-    post()
+    path = post()
     R.run_gate_tick(H.NOW)
     copy = post("automotive-p9-linkedin")
     R.run_gate_tick(H.NOW)
     assert state(copy) == "returned" and len(world.z.posts) == 1
+    # The same item filed under another name isn't read at all.
+    other = path.replace("automotive-p1-linkedin.json", "automotive-p8-linkedin.json")
+    p = dict(st.load_item(path).packet, state="drafted")
+    p.pop("zernio_post_id")
+    world.files[other] = st._dump(p)
+    with pytest.raises(st.PacketError, match="where it is filed"):
+        st.load_item(other)
+    out = R.run_gate_tick(H.NOW)
+    assert len(world.z.posts) == 1 and out["ok"] is False
+
+
+def test_an_edited_label_never_posts_twice(world):
+    path = post()
+    R.run_gate_tick(H.NOW)
+    p = st.load_item(path).packet
+    p.pop("zernio_post_id")
+    world.files[path] = st._dump(dict(p, state="drafted"))
+    R.run_gate_tick(H.NOW)
+    assert len(world.z.posts) == 1 and state(path) == "released"
+
+
+def test_two_overlapping_runs_post_once(world):
+    path = post()
+    one, two = st.load_item(path), st.load_item(path)
+    assert R.release_by_rules(one, H.NOW)["released"] is True
+    R.release_by_rules(two, H.NOW)
+    assert len(world.z.posts) == 1 and len(approvals(world.z)) == 1
+
+
+def test_a_github_failure_after_create_leaves_one_post(world, monkeypatch):
+    path = post()
+    real = st.set_state
+
+    def down(li, label, **kw):
+        if label == "submitted":
+            raise RuntimeError("GitHub is down")
+        return real(li, label, **kw)
+    monkeypatch.setattr(st, "set_state", down)
+    for m in (0, 5, 10):
+        R.run_gate_tick(H.later(minutes=m))
+    assert len(world.z.posts) == 1 and state(path) == "released"
+
+
+@pytest.mark.parametrize("code,posts_after", [(None, 0), (503, 0), (400, 1)])
+def test_a_failed_create_is_retried_only_when_nothing_was_created(world, monkeypatch, code,
+                                                                  posts_after):
+    from services.errors import ServiceCallError, ServiceError
+    path = post()
+    real = L.create_post
+
+    def fail(body):
+        raise ServiceCallError(ServiceError("zernio", "create", "failed", code, False))
+    monkeypatch.setattr(L, "create_post", fail)
+    R.run_gate_tick(H.NOW)
+    monkeypatch.setattr(L, "create_post", real)
+    R.run_gate_tick(H.later(minutes=15))
+    assert len(world.z.posts) == posts_after
+    assert state(path) == ("released" if posts_after else "returned")
+
+
+def test_fixed_rules_and_version_are_checked_again_before_posting(world, monkeypatch):
+    keep = R.submit_zernio
+    path = post()
+    monkeypatch.setattr(R, "submit_zernio", lambda li: 1 / 0)
+    R.run_gate_tick(H.NOW)                                   # passed, then sending broke
+    assert len(world.reviewer.asked) == 1 and state(path) == "drafted"
+    monkeypatch.setattr(R, "submit_zernio", keep)
+    monkeypatch.setattr(G, "RULES_VERSION", "newer")
+    world.reviewer.answer = RuntimeError("down")
+    R.run_gate_tick(H.NOW)                                   # new rules: reviewed again
+    assert len(world.reviewer.asked) == 2 and world.z.posts == {}
+    monkeypatch.setitem(G._config()["automotive_intelligence"], "enabled", False)
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "returned" and world.z.posts == {}
 
 
 # --------------------------------------------------------------------------- rule 7
@@ -307,6 +435,90 @@ def test_a_check_that_cant_run_waits_and_is_never_a_pass(world, monkeypatch, bre
     assert world.db.rule_passes == []
     out = R.run_gate_tick(H.later(hours=47))                 # 30 min before its slot or later
     assert world.z.writes() == []
+
+
+def test_one_bad_item_or_brand_never_holds_up_the_rest(world, monkeypatch):
+    """A disconnected account and a brand with no reference pictures, both listed first."""
+    monkeypatch.setattr("services.social_outbox.export", lambda *a, **k: {"released": True})
+    real = L.account_profile_id
+    monkeypatch.setattr(L, "account_profile_id",
+                        lambda a: 1 / 0 if a == "gone" else real(a))
+    monkeypatch.setattr(G, "_reference_pictures",
+                        lambda lib: [] if lib == "autointelligence" else [png("white")])
+    bad = post("automotive-a0-facebook", "Words.", platform="facebook", account="gone",
+               image=png("red"))
+    no_refs = post()
+    good = pack_item(image=png("green"))
+    out = R.run_gate_tick(H.NOW)
+    assert state(good) == "released" and len(out["errors"]) == 2
+    assert state(bad) == state(no_refs) == "drafted"
+
+
+def test_a_reviewer_outage_stops_the_tick_after_three_tries(world):
+    world.reviewer.answer = RuntimeError("down")
+    for i in range(6):
+        post(f"automotive-p{i}-linkedin", f"Words {'abcdef'[i]}.", image=png((i, 0, 0)),
+             scheduledFor=f"2027-01-0{i + 5}T09:00:00" if i < 5 else "2027-01-10T09:00:00")
+    out = R.run_gate_tick(H.NOW)
+    assert len(world.reviewer.asked) == R.REVIEWER_STRIKES and out["left_for_next_tick"] > 0
+
+
+def test_a_slow_tick_leaves_the_rest_for_the_next_one(world, monkeypatch):
+    post()
+    t = iter([0.0, R.CHECK_SECONDS + 1])
+    monkeypatch.setattr(R.time, "monotonic", lambda: next(t))
+    out = R.run_gate_tick(H.NOW)
+    assert out["left_for_next_tick"] == 1 and world.reviewer.asked == []
+
+
+def test_closed_items_are_not_read_again(world, monkeypatch):
+    path = post()
+    R.run_gate_tick(H.NOW)
+    R.run_gate_tick(H.NOW)
+    monkeypatch.setattr(st, "_gh_read", lambda p: 1 / 0)
+    assert R.load_open_items(today=H.NOW.date()) == ([], [])
+    world.files[path] += b" "                                 # edited: it is read again
+    assert len(R.load_open_items(today=H.NOW.date())[1]) == 1
+
+
+def test_an_animated_picture_is_refused(world):
+    buf = io.BytesIO()
+    frames = [Image.new("RGB", (8, 8), c) for c in ("red", "blue")]
+    frames[0].save(buf, "PNG", save_all=True, append_images=frames[1:])
+    assert "can't be opened" in reasons(post(image=buf.getvalue()))
+
+
+def test_a_pack_waits_until_every_item_is_written(world, monkeypatch):
+    wrote = []
+    monkeypatch.setattr("services.social_outbox.export",
+                        lambda b, d, p, items, t, images=None: wrote.append(len(items))
+                        or {"released": True})
+
+    def sized(path):
+        H.set_label(world, path, pack_size=2)
+        return path
+    a = sized(pack_item())
+    R.run_gate_tick(H.NOW)
+    assert wrote == [] and state(a) == "approved"
+    b = sized(pack_item("worship-p1-linkedin", WD_GOOD + " ", "linkedin"))
+    R.run_gate_tick(H.NOW)
+    assert wrote == [2] and state(a) == state(b) == "released"
+    late = pack_item("worship-p2-x", "Late words.", "x", image=png("red"))
+    R.run_gate_tick(H.NOW)
+    assert state(late) == "returned" and wrote == [2]
+    assert any("missed their pack" in x for x in world.briefs)
+
+
+def test_a_short_database_fault_does_not_cancel_the_week(world, monkeypatch):
+    """The checker waits for its records, but still stops a post about to go out."""
+    post()
+    R.run_gate_tick(H.NOW)
+    monkeypatch.setattr(C, "_brief", lambda *a, **k: None)
+    monkeypatch.setattr(world.db, "rule_passes_for", lambda fp: 1 / 0)
+    out = C.run_checker(H.NOW)
+    assert out["ok"] is False and out["pulled_back"] == []
+    due = H.later(hours=47, minutes=45)                       # 15 minutes before its slot
+    assert len(C.run_checker(due)["pulled_back"]) == 1
 
 
 def test_it_recovers_by_itself_when_the_reviewer_is_back(world):

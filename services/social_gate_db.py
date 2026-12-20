@@ -11,6 +11,8 @@ Tables:
                               (services/social_gate_rules.py). Written only by
                               social_gate_release.release_by_rules(); the same
                               kind of trigger refuses UPDATE, DELETE and TRUNCATE.
+  social_gate_claims          one row per Zernio post, taken BEFORE it is created, so
+                              the same item can't be created twice.
   social_gate_sessions        sign-in sessions: only the SHA-256 of the session ID
                               is stored; 15 min idle, 60 min hard (5.3).
   social_gate_nonces          single-use server nonces, 5 min (5.3, A1).
@@ -86,12 +88,16 @@ CREATE TABLE IF NOT EXISTS social_gate_rule_passes (
     item_id       TEXT NOT NULL,
     brand         TEXT NOT NULL,
     week          TEXT NOT NULL,
+    platform      TEXT NOT NULL,
+    day           TEXT NOT NULL,
     image_sha256  TEXT NOT NULL,
     rules_version TEXT NOT NULL,
     passed_at     TIMESTAMPTZ NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS social_gate_rule_passes_fp
     ON social_gate_rule_passes (fingerprint);
+CREATE UNIQUE INDEX IF NOT EXISTS social_gate_rule_passes_day
+    ON social_gate_rule_passes (road, brand, platform, day);
 CREATE INDEX IF NOT EXISTS social_gate_rule_passes_img
     ON social_gate_rule_passes (image_sha256);
 CREATE OR REPLACE FUNCTION social_gate_rule_passes_refuse_change() RETURNS trigger
@@ -113,6 +119,12 @@ BEGIN
     END IF;
 END $$;
 REVOKE UPDATE, DELETE, TRUNCATE ON social_gate_rule_passes FROM PUBLIC;
+CREATE TABLE IF NOT EXISTS social_gate_claims (
+    fingerprint TEXT PRIMARY KEY,
+    item_id     TEXT NOT NULL,
+    post_id     TEXT,
+    claimed_at  TIMESTAMPTZ NOT NULL
+);
 CREATE TABLE IF NOT EXISTS social_gate_sessions (
     id_sha256    TEXT PRIMARY KEY,
     created_at   TIMESTAMPTZ NOT NULL,
@@ -161,8 +173,8 @@ class GateDBError(RuntimeError):
     pass
 
 
-RULE_PASS_COLUMNS = ("fingerprint", "road", "item_id", "brand", "week", "image_sha256",
-                     "rules_version")
+RULE_PASS_COLUMNS = ("fingerprint", "road", "item_id", "brand", "week", "platform", "day",
+                     "image_sha256", "rules_version")
 
 
 def _only_from_release_by_rules() -> None:
@@ -207,6 +219,7 @@ class MemoryGateDB:
         self._lock = threading.Lock()
         self.approvals: List[Dict[str, Any]] = []
         self.rule_passes: List[Dict[str, Any]] = []
+        self.claims: Dict[str, Dict[str, Any]] = {}
         self.sessions: Dict[str, Dict[str, Any]] = {}
         self.nonces: Dict[str, Dict[str, Any]] = {}
         self.failures: List[datetime] = []
@@ -233,7 +246,9 @@ class MemoryGateDB:
         _only_from_release_by_rules()
         clean = _rule_pass_row(row)
         with self._lock:
-            if not any(r["fingerprint"] == clean["fingerprint"] for r in self.rule_passes):
+            day = ("road", "brand", "platform", "day")
+            if not any(r["fingerprint"] == clean["fingerprint"]
+                       or all(r[k] == clean[k] for k in day) for r in self.rule_passes):
                 self.rule_passes.append({**clean, "passed_at": now})
 
     def rule_passes_for(self, fp: str) -> List[Dict[str, Any]]:
@@ -242,8 +257,30 @@ class MemoryGateDB:
     def rule_passes_for_image(self, sha256: str) -> List[Dict[str, Any]]:
         return [dict(r) for r in self.rule_passes if r["image_sha256"] == sha256]
 
-    def rule_pass_count(self, brand: str, week: str) -> int:
-        return sum(1 for r in self.rule_passes if (r["brand"], r["week"]) == (brand, week))
+    def rule_passes_for_week(self, brand: str, week: str) -> List[Dict[str, Any]]:
+        return [dict(r) for r in self.rule_passes if (r["brand"], r["week"]) == (brand, week)]
+
+    # claims: one per Zernio post
+    def claim_post(self, fp: str, item_id: str, now: datetime) -> bool:
+        with self._lock:
+            if fp in self.claims:
+                return False
+            self.claims[fp] = {"item_id": item_id, "post_id": None, "claimed_at": now}
+            return True
+
+    def post_claim(self, fp: str) -> Optional[Dict[str, Any]]:
+        row = self.claims.get(fp)
+        return dict(row) if row else None
+
+    def set_claim_post(self, fp: str, post_id: str) -> None:
+        with self._lock:
+            if self.claims[fp]["post_id"] is None:
+                self.claims[fp]["post_id"] = post_id
+
+    def drop_claim(self, fp: str) -> None:
+        with self._lock:
+            if (self.claims.get(fp) or {}).get("post_id", "") is None:
+                del self.claims[fp]
 
     def max_sign_count(self) -> int:
         return max(self.sign_counts or [0])
@@ -363,7 +400,7 @@ class PgGateDB:
         _only_from_release_by_rules()
         r = _rule_pass_row(row)
         self._x(f"INSERT INTO social_gate_rule_passes ({', '.join(RULE_PASS_COLUMNS)}, "
-                "passed_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (fingerprint) DO NOTHING",
+                "passed_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                 tuple(r[c] for c in RULE_PASS_COLUMNS) + (now,))
 
     def _rule_rows(self, column: str, value: str) -> List[Dict[str, Any]]:
@@ -378,10 +415,26 @@ class PgGateDB:
     def rule_passes_for_image(self, sha256: str) -> List[Dict[str, Any]]:
         return self._rule_rows("image_sha256", sha256)
 
-    def rule_pass_count(self, brand: str, week: str) -> int:
-        rows = self._q("SELECT COUNT(*) FROM social_gate_rule_passes WHERE brand = %s AND "
-                       "week = %s", (brand, week))
-        return int(rows[0][0]) if rows else 0
+    def rule_passes_for_week(self, brand: str, week: str) -> List[Dict[str, Any]]:
+        return [r for r in self._rule_rows("week", week) if r["brand"] == brand]
+
+    # claims: one per Zernio post
+    def claim_post(self, fp: str, item_id: str, now: datetime) -> bool:
+        return bool(self._q("INSERT INTO social_gate_claims (fingerprint, item_id, claimed_at) "
+                            "VALUES (%s, %s, %s) ON CONFLICT (fingerprint) DO NOTHING "
+                            "RETURNING fingerprint", (fp, item_id, now)))
+
+    def post_claim(self, fp: str) -> Optional[Dict[str, Any]]:
+        rows = self._q("SELECT item_id, post_id, claimed_at FROM social_gate_claims "
+                       "WHERE fingerprint = %s", (fp,))
+        return dict(zip(("item_id", "post_id", "claimed_at"), rows[0])) if rows else None
+
+    def set_claim_post(self, fp: str, post_id: str) -> None:
+        self._x("UPDATE social_gate_claims SET post_id = %s WHERE fingerprint = %s AND "
+                "post_id IS NULL", (post_id, fp))
+
+    def drop_claim(self, fp: str) -> None:
+        self._x("DELETE FROM social_gate_claims WHERE fingerprint = %s AND post_id IS NULL", (fp,))
 
     def max_sign_count(self) -> int:
         rows = self._q("SELECT COALESCE(MAX(sign_count), 0) FROM social_gate_sign_counts")

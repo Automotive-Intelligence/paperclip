@@ -39,17 +39,19 @@ import io
 import logging
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 import yaml
 
 logger = logging.getLogger(__name__)
 
 RULES_RELEASE_ON = True
-RULES_VERSION = "2026-12-20.1"
+RULES_VERSION = "2026-12-20.2"
 ROADS = ("zernio", "export")
 
 # Rule 2. brand key -> its own picture library (tools/fal_assets BRAND_COLLECTIONS).
@@ -70,7 +72,7 @@ BRAND_NAMES = {
     "ai_phone_guy": ("AI Phone Guy",),
     "agent_empire": ("Agent Empire",),
     "agent_driveway": ("Agent Driveway", "agentdriveway"),
-    "bookd": ("Book'd", "Book\u2019d"),
+    "bookd": ("Book'd", "Bookd"),
     "equity_pulse": ("Equity Pulse",),
 }
 
@@ -81,6 +83,10 @@ _CFG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 
 class CheckUnavailable(Exception):
     """A rule could not run. The item waits; this is never a pass."""
+
+
+class ReviewerDown(CheckUnavailable):
+    """The reviewer model itself gave no usable answer."""
 
 
 @dataclass
@@ -98,27 +104,50 @@ def _config() -> Dict[str, Any]:
 
 # --------------------------------------------------------------------------- rule 4: words
 _DASH = re.compile("[\u2013\u2014]")
-_LINK = re.compile(
-    r"(?:https?://|www\.)[^\s<>\"')\]]+"
-    r"|\b(?:[a-z0-9-]+\.)+(?:com|io|co|ai|net|org|digital|app|dev|ly|me)\b(?:/[^\s<>\"')\]]*)?",
-    re.I)
+# Any web address, with or without https: a word, a dot, and an ending of letters only.
+_LINK = re.compile(r"(?:https?://|www\.)[^\s<>\"')\]]+"
+                   r"|(?<![\w@.-])(?:[a-z0-9-]+\.)+[a-z]{2,24}(?![\w.-]*\w@)\b(?:/[^\s<>\"')\]]*)?",
+                   re.I)
+_CONTACT = re.compile(r"[\w.+-]+@[\w-]+\.\w+|(?<!\d)\(?\d{3}\)?[-.\s]\s?\d{3}[-.\s]\d{4}(?!\d)")
+_WHO = (r"(?:dealers|dealerships|stores|rooftops|customers|clients|businesses|companies|shops|"
+        r"owners|buyers|shoppers|leads|calls|deals|cars)")
+# Figures that read as proof or a promise. "Pick 3 customers" and "the last 10 deals"
+# are instructions, not claims, and are fine; the reviewer still reads them.
 _FIGURE = re.compile(
     r"\$\s?\d[\d,.]*\s?(?:k|m|b|million|billion|thousand)?\b"
     r"|\b\d[\d,.]*\s?(?:%|percent\b|per\s?cent\b)"
-    r"|\b\d[\d,.]*\s?(?:x|times)\b(?!\s*\d)"
-    r"|\b\d[\d,]*\+?\s+(?:\w+\s+)?(?:dealers|dealerships|stores|rooftops|customers|clients|"
-    r"businesses|companies|shops|leads|reviews|appointments|buyers|owners|calls|cars|deals)\b"
-    r"|\b(?:half|one in \w+|two[- ]thirds|three[- ]quarters|most|majority)\s+of\s+"
-    r"(?:all\s+|the\s+)?(?:dealers|dealerships|stores|customers|buyers|businesses|shoppers|leads|calls)\b",
+    r"|\b\d[\d,.]*\s?x\b(?!\s*\d)"
+    r"|\b\d[\d,.]*\s+times\s+(?:more|faster|better|higher|as|the)\b"
+    r"|\b\d[\d,]*\+\s+(?:\w+\s+)?" + _WHO + r"\b"
+    r"|\b(?:trusted by|used by|helped|served|serving|over|more than|across|join)\s+"
+    r"\d[\d,]*\+?\s+(?:\w+\s+)?" + _WHO + r"\b"
+    r"|\b\d[\d,]*\+?\s+(?:more|extra|additional|new)\s+" + _WHO + r"\b"
+    r"|\b(?:half|one in \w+|two[- ]thirds|three[- ]quarters|(?:a|the) majority)\s+of\s+"
+    r"(?:all\s+|the\s+)?" + _WHO + r"\b",
     re.I)
 # Talking ABOUT other people's guarantees is an Automotive Intelligence theme; making
 # one is not allowed.
 _CLAIM = re.compile(
     r"\b(?:we|i)\s+(?:\w+\s+)?guarantee\b|\bour\s+(?:\w+\s+)?guarantee\b"
-    r"|\bguaranteed\s+(?:results?|roi|returns?|leads|sales|growth|rankings?|appointments|to)\b"
+    r"|(?<!vendor )(?<!vendors )(?<!they )(?<!who )\bguaranteed\s+(?:results?|roi|returns?|"
+    r"leads|sales|growth|rankings?|appointments)\b"
     r"|\b(?:results|satisfaction)\s+guaranteed\b|\bmoney[- ]back\b"
-    r"|\b(?:we|we're|we\u2019re|we are)\s+the\s+(?:first|only|best|leading|number one)\b"
-    r"|\b#1\b|\brisk[- ]free\b|\bget rich\b|\bpassive income\b", re.I)
+    r"|\b(?:we|we're|we are)\s+the\s+(?:first|only|best|leading|number one|#1)\b"
+    r"|\b(?:the|are|is)\s+#1(?!\d)|\brisk[- ]free\b|\bget rich\b|\bpassive income\b", re.I)
+# A promise to answer a DM or a comment. Nothing answers those.
+_UNWIRED = re.compile(
+    r"\bDMs?\b|\b(?:send|drop|shoot)\s+(?:us|me)\s+a\s+(?:dm|message)\b"
+    r"|\bcomment\b[^.\n]{0,40}\b(?:below|and (?:i|we)|to get)\b", re.I)
+
+
+def _plain(s: str) -> str:
+    """Look-alike characters and curly quotes as plain ones."""
+    return unicodedata.normalize("NFKC", s).replace("\u2019", "'").replace("\u2018", "'")
+
+
+def _squash(s: str) -> str:
+    """Letters and digits only, so '#WorshipDigital' and 'Worship  Digital' are one."""
+    return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
 def _norm(s: str) -> str:
@@ -137,20 +166,20 @@ def allowed_links(cfg: Dict[str, Any]) -> set:
     out = set()
     for c in cfg.get("allowed_ctas") or []:
         for m in _LINK.finditer(str(c)):
-            out.add(_link_key(m.group(0)))
+            key = _link_key(m.group(0))
+            out |= {key, key.split("/", 1)[0]}           # the page, and the site's home page
     return out
 
 
 def text_problems(brand: str, cfg: Dict[str, Any], platform: str, text: Any,
                   first_comment: Any = None) -> List[str]:
     """Rule 4. Everything here is worked out from the words alone, with no model."""
-    from services.studio_social_gates import _UNWIRED_CTA_RE
     from services.studio_social_publish import tco_length
     if not isinstance(text, str) or not text.strip():
         return ["the post has no words"]
     if first_comment is not None and not isinstance(first_comment, str):
         return ["the first comment isn't text"]
-    whole = text + "\n" + (first_comment or "")
+    whole = _plain(text + "\n" + (first_comment or ""))
     out: List[str] = []
     if _DASH.search(whole):
         out.append("it has an em dash")
@@ -160,11 +189,13 @@ def text_problems(brand: str, cfg: Dict[str, Any], platform: str, text: Any,
     plain = _LINK.sub(" ", whole)
     own = {n.lower() for n in BRAND_NAMES.get(brand, ())} | {str(cfg.get("display_name")).lower()}
     parent = str(cfg.get("parent_brand") or "").lower()
+    squashed = _squash(whole)
     for key, names in BRAND_NAMES.items():
         for n in names:
             if key == brand or n.lower() in own or n.lower() == parent:
                 continue
-            if re.search(r"(?<!\w)" + re.escape(n) + r"(?!\w)", whole, re.I):
+            if (_squash(n) in squashed if len(_squash(n)) > 8 else
+                    re.search(r"(?<!\w)" + re.escape(_plain(n)) + r"(?!\w)", whole, re.I)):
                 out.append(f"it names another brand: {n}")
     facts = [_norm(str(f)) for f in cfg.get("approved_facts") or []]
     for m in _FIGURE.finditer(plain):
@@ -173,7 +204,9 @@ def text_problems(brand: str, cfg: Dict[str, Any], platform: str, text: Any,
             out.append(f"it states a figure that isn't on the approved list: {m.group(0).strip()}")
     for m in _CLAIM.finditer(plain):
         out.append(f"it makes a claim we don't allow: {m.group(0).strip()}")
-    if _UNWIRED_CTA_RE.search(whole):
+    if _CONTACT.search(whole):
+        out.append("it carries a phone number or email address")
+    if _UNWIRED.search(whole):
         out.append("it promises an answer to a DM or comment, and nothing answers those")
     if _PLATFORM.get(platform, platform) == "twitter" and tco_length(text) > 280:
         out.append("it's over X's 280 characters")
@@ -181,6 +214,41 @@ def text_problems(brand: str, cfg: Dict[str, Any], platform: str, text: Any,
 
 
 # --------------------------------------------------------------------------- rules 1 to 3, 5, 6
+# Every field the rules read. Anything else in an item would go out unchecked, so it
+# refuses the item: a new field has to be added here, with its rule, first.
+_ZERNIO_BODY = {"content", "platforms", "scheduledFor", "timezone"}
+_ZERNIO_ENTRY = {"platform", "accountId", "platformSpecificData"}
+_ZERNIO_DATA = {"firstComment"}
+_EXPORT = {"pack", "platform", "text", "first_comment", "when"}
+
+
+def unread_fields(li) -> List[str]:
+    """Names of fields that would go out without a rule having read them."""
+    if li.road == "export":
+        return sorted(set(li.packet.get("export") or {}) - _EXPORT)
+    body = (li.packet.get("zernio") or {}).get("body") or {}
+    extra = set(body) - _ZERNIO_BODY
+    entries = body.get("platforms")
+    if not isinstance(entries, list) or len(entries) != 1:
+        return ["platforms"]
+    for p in entries:
+        extra |= set(p) - _ZERNIO_ENTRY
+        data = p.get("platformSpecificData") or {}
+        extra |= set(data) - _ZERNIO_DATA if isinstance(data, dict) else {"platformSpecificData"}
+    return sorted(extra)
+
+
+def day_of(li) -> date:
+    """The Central-time day the item goes out, from its own slot."""
+    slot = datetime.fromisoformat(str(li.item["slot_utc"]).replace("Z", "+00:00"))
+    return slot.astimezone(ZoneInfo("America/Chicago")).date()
+
+
+def platform_of(li) -> str:
+    name = _words_of(li)["platform"]
+    return _PLATFORM.get(name, name)
+
+
 def _words_of(li) -> Dict[str, Any]:
     """platform, words and first comment of one item, from what will be sent."""
     if li.road == "zernio":
@@ -189,11 +257,10 @@ def _words_of(li) -> Dict[str, Any]:
         p = plats[0] if len(plats) == 1 and isinstance(plats[0], dict) else {}
         psd = p.get("platformSpecificData") or {}
         return {"platform": str(p.get("platform") or ""), "text": body.get("content"),
-                "override": p.get("customContent") or p.get("content"),
                 "first_comment": psd.get("firstComment"),
                 "account": str(p.get("accountId") or "")}
     e = li.packet.get("export") or {}
-    return {"platform": str(e.get("platform") or ""), "text": e.get("text"), "override": None,
+    return {"platform": str(e.get("platform") or ""), "text": e.get("text"),
             "first_comment": e.get("first_comment"), "account": ""}
 
 
@@ -252,6 +319,8 @@ def picture_problems(li, db) -> List[str]:
     if any((i or {}).get("type") != "image" for i in li.packet.get("images") or []):
         return ["its media isn't a picture"]
     for row in db.rule_passes_for_image(li.image_shas[0]):
+        if row["fingerprint"] == li.fingerprint:
+            continue
         if row["brand"] != li.packet.get("brand"):
             return ["another brand already used this picture"]
         if _post_of(row["item_id"]) != _post_of(li.item_id):
@@ -260,10 +329,18 @@ def picture_problems(li, db) -> List[str]:
 
 
 def flood_problems(li, cfg: Dict[str, Any], db) -> List[str]:
-    """Rule 6."""
+    """Rule 6. One item per platform per day, and never more in a week than the
+    brand's own schedule. The day and week come from the item's slot, not a label."""
+    from services.social_gate_store import week_of
+    day = day_of(li)
+    if week_of(day) != str(li.packet.get("week")):
+        return ["its date isn't in the week it was filed under"]
+    rows = [r for r in db.rule_passes_for_week(str(li.packet.get("brand")), week_of(day))
+            if r["fingerprint"] != li.fingerprint and r["road"] == li.road]
+    if any((r["platform"], r["day"]) == (platform_of(li), day.isoformat()) for r in rows):
+        return ["this brand already has a post on this platform that day"]
     cap = int(cfg.get("posts_per_run") or 0) * len(cfg.get("platforms") or [])
-    used = db.rule_pass_count(str(li.packet.get("brand")), str(li.packet.get("week")))
-    return [f"the week is full: {cap} items is this brand's schedule"] if used >= cap else []
+    return [f"the week is full: {cap} items is this brand's schedule"] if len(rows) >= cap else []
 
 
 # --------------------------------------------------------------------------- rule 7: the reviewer
@@ -292,6 +369,8 @@ def _png(raw: bytes) -> bytes:
     """A picture as PNG, at most 1024 px on its long side (what the reviewer sees)."""
     from PIL import Image
     im = Image.open(io.BytesIO(raw))
+    if getattr(im, "n_frames", 1) != 1:
+        raise ValueError("an animated picture can't be reviewed")
     im.load()
     im = im.convert("RGB")
     im.thumbnail((1024, 1024))
@@ -347,9 +426,9 @@ def reviewer_problems(li, cfg: Dict[str, Any], words: Dict[str, Any]) -> List[st
     try:
         out = _ask(system, user, [post] + refs)
     except Exception as e:  # noqa: BLE001
-        raise CheckUnavailable(f"the reviewer couldn't run: {type(e).__name__}")
+        raise ReviewerDown(f"the reviewer couldn't run: {type(e).__name__}")
     if not isinstance(out, dict):
-        raise CheckUnavailable("the reviewer gave no answer")
+        raise ReviewerDown("the reviewer gave no answer")
     failed = [k for k in QUESTIONS if out.get(k) is not True]
     if not failed:
         return []
@@ -358,24 +437,27 @@ def reviewer_problems(li, cfg: Dict[str, Any], words: Dict[str, Any]) -> List[st
 
 
 # --------------------------------------------------------------------------- all of them
-def check_item(li, *, now: Optional[datetime] = None) -> Verdict:
+def check_item(li, *, reviewed: bool = False) -> Verdict:
     """Every rule on one item, worked out from the packet and bytes paperclip just
-    read. The reviewer is asked only when every fixed rule already passed."""
+    read. The reviewer is asked only when every fixed rule already passed. reviewed
+    means the reviewer already passed this exact item under these rules; the fixed
+    rules run again all the same."""
     from services.social_gate_db import get_db
     if li.road not in ROADS:
         return Verdict(False, ["replies to people are never released by rules"])
     db = get_db()
     cfg = _config().get(str(li.packet.get("brand") or ""))
+    extra = unread_fields(li)
+    if extra:
+        return Verdict(False, [f"it carries something no rule checks: {', '.join(extra)}"])
     words = _words_of(li)
     reasons = brand_problems(li, cfg, words)
     if isinstance(cfg, dict):
         reasons += text_problems(str(li.packet.get("brand")), cfg, words["platform"],
                                  words["text"], words["first_comment"])
-        if words["override"]:
-            reasons.append("it carries different words for one platform")
         reasons += picture_problems(li, db)
         reasons += flood_problems(li, cfg, db)
-    if not reasons:
+    if not reasons and not reviewed:
         reasons = reviewer_problems(li, cfg, words)
     return Verdict(not reasons, reasons,
                    {"rules_version": RULES_VERSION, "reviewer": sorted(QUESTIONS)})

@@ -32,6 +32,7 @@ from services import social_gate_fingerprint as F
 logger = logging.getLogger(__name__)
 
 LIVE_LOOKBACK = timedelta(days=2)
+UNREADABLE_GRACE = timedelta(minutes=35)      # two checker runs
 PULL_BACK_STATUSES = ("scheduled",)
 LIVE_STATUSES = ("publishing", "published", "partial")
 
@@ -76,6 +77,17 @@ def is_proven(post: Dict[str, Any], profile_id: str) -> bool:
     return release_proof_for(fp) is not None
 
 
+def _proofs_readable() -> bool:
+    """Can the gate's own records be read? If not, no post can be proven, good or bad."""
+    from services.social_gate_db import get_db
+    try:
+        get_db().rule_passes_for("0" * 64)
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[gate-checker] the gate's records are unreadable: %s", type(e).__name__)
+        return False
+
+
 def pull_back_to_draft(post: Dict[str, Any]) -> Dict[str, Any]:
     """S2-D: the checker's only write. Status only; confirmed by reading it back."""
     from tools import zernio_lock
@@ -109,6 +121,11 @@ def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
         _brief("Approval checker: Zernio profiles unreadable, nothing checked",
                f"gate:r8:profiles:{now:%Y-%m-%dT%H}")
         return out
+    readable = _proofs_readable()
+    if not readable:
+        out["failures"].append("the gate's records are unreadable")
+        _brief("Approval checker: the gate's own records are unreadable",
+               f"gate:r8:records:{now:%Y-%m-%dT%H}")
     for prof in profiles:
         pid = str((prof or {}).get("_id") or "")
         if not pid:
@@ -136,6 +153,12 @@ def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
             out["posts_checked"] += 1
             if is_proven(post, pid):
                 continue
+            if not readable:
+                # A short database fault must not cancel the week. Wait for the next run,
+                # unless the post would go out before then: that one is pulled back.
+                slot = _parse(post.get("scheduledFor"))
+                if slot is not None and slot - now > UNREADABLE_GRACE:
+                    continue
             try:
                 res = pull_back_to_draft(post)
             except Exception as e:  # noqa: BLE001
@@ -154,7 +177,7 @@ def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
             if went_live is not None and went_live < now - LIVE_LOOKBACK:
                 continue
             out["posts_checked"] += 1
-            if is_proven(post, pid):
+            if not readable or is_proven(post, pid):
                 continue
             out["live_unproven"].append(str(post.get("_id") or ""))
             _brief("Approval checker: a LIVE post has no verified approval (reported, not "
