@@ -269,13 +269,19 @@ def flood_problems(li, cfg: Dict[str, Any], db) -> List[str]:
 # --------------------------------------------------------------------------- rule 7: the reviewer
 QUESTIONS = {
     "words_fit_brand": "The words are about this brand's own business and speak to its audience.",
-    "picture_fits_brand": "The POST PICTURE looks like it belongs with the REFERENCE PICTURES: "
-                          "same kind of style, palette and subject world.",
-    "picture_fits_words": "The POST PICTURE makes sense with these words.",
+    "picture_fits_brand": "The POST PICTURE could be this brand's: its subject suits this brand's "
+                          "audience and its style isn't out of place beside the REFERENCE "
+                          "PICTURES. It need not show the same scene or objects. Answer false "
+                          "if it looks like a different kind of business's picture.",
+    "picture_fits_words": "The POST PICTURE doesn't contradict or mislead about the words, and "
+                          "doesn't show a different trade or product than the words are about. "
+                          "Abstract or mood pictures are normal and are a yes: it need not "
+                          "illustrate the words.",
     "picture_is_clean": "The POST PICTURE has no garbled or misspelled text, no real car-maker "
                         "badge or logo, no other company's logo, and no obvious rendering errors.",
     "no_unproven_claim": "The words state no statistic, result, customer story or promise that a "
-                         "reader would take as a proven fact, unless it is on the APPROVED FACTS list.",
+                         "reader would take as a proven fact, unless it is on the APPROVED FACTS list. "
+                         "An everyday scenario that names no customer and claims no result is fine.",
     "ready_to_publish": "The words are finished: no placeholder, no instruction to the writer, no "
                         "broken sentence, one clear next step at most.",
 }
