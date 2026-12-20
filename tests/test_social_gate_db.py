@@ -191,6 +191,26 @@ def test_pg_rule_passes_round_trip_and_are_append_only(pg, pg_url, monkeypatch):
     assert len(pg.rule_passes_for_week("b", H.WEEK)) == 1
 
 
+def test_pg_engine_packets_round_trip_and_are_append_only(pg, pg_url, monkeypatch):
+    from services.database import DatabaseError
+    row = {"fingerprint": "f" * 64, "item_id": "b-p1-x", "path": "studio_packets/b/w/b-p1-x.json"}
+    with pytest.raises(gdb.GateDBError):
+        pg.record_engine_packet(row, H.NOW)
+    assert pg.engine_packets_for("f" * 64) == []
+    monkeypatch.setattr(gdb, "_only_from_engine_write", lambda: None)
+    pg.record_engine_packet(row, H.NOW)
+    pg.record_engine_packet(row, H.NOW)                      # the same packet is one row
+    got = pg.engine_packets_for("f" * 64)
+    assert [(r["item_id"], r["path"]) for r in got] == [(row["item_id"], row["path"])]
+    with pytest.raises(gdb.GateDBError):
+        pg.record_engine_packet({**row, "path": ""}, H.NOW)
+    for stmt in ("UPDATE social_gate_engine_packets SET path = 'x'",
+                 "DELETE FROM social_gate_engine_packets", "TRUNCATE social_gate_engine_packets"):
+        with pytest.raises(DatabaseError, match="append-only"):
+            _sql(pg_url, stmt)
+    assert len(pg.engine_packets_for("f" * 64)) == 1
+
+
 def test_pg_a_post_is_claimed_once(pg):
     assert pg.post_claim("f" * 64) is None
     assert pg.claim_post("f" * 64, "i1", H.NOW) is True

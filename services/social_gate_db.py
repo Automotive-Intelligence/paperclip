@@ -11,6 +11,12 @@ Tables:
                               (services/social_gate_rules.py). Written only by
                               social_gate_release.release_by_rules(); the same
                               kind of trigger refuses UPDATE, DELETE and TRUNCATE.
+  social_gate_engine_packets  append-only: every packet paperclip's own engine wrote
+                              (fingerprint, item id, path). Written only by
+                              studio_social_engine._write_packet(), BEFORE the packet
+                              goes to avo-telemetry. release_by_rules() refuses any item
+                              without a row here, so a packet written to avo-telemetry
+                              by anything else is never released (Security C1).
   social_gate_claims          one row per Zernio post, taken BEFORE it is created, so
                               the same item can't be created twice.
   social_gate_sessions        sign-in sessions: only the SHA-256 of the session ID
@@ -119,6 +125,34 @@ BEGIN
     END IF;
 END $$;
 REVOKE UPDATE, DELETE, TRUNCATE ON social_gate_rule_passes FROM PUBLIC;
+CREATE TABLE IF NOT EXISTS social_gate_engine_packets (
+    id          BIGSERIAL PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    item_id     TEXT NOT NULL,
+    path        TEXT NOT NULL,
+    written_at  TIMESTAMPTZ NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS social_gate_engine_packets_fp
+    ON social_gate_engine_packets (fingerprint, item_id, path);
+CREATE OR REPLACE FUNCTION social_gate_engine_packets_refuse_change() RETURNS trigger
+    LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'social_gate_engine_packets is append-only' USING DETAIL = TG_OP;
+END $$;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'social_gate_engine_packets_append_only') THEN
+        CREATE TRIGGER social_gate_engine_packets_append_only
+            BEFORE UPDATE OR DELETE ON social_gate_engine_packets
+            FOR EACH ROW EXECUTE FUNCTION social_gate_engine_packets_refuse_change();
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'social_gate_engine_packets_no_truncate') THEN
+        CREATE TRIGGER social_gate_engine_packets_no_truncate
+            BEFORE TRUNCATE ON social_gate_engine_packets
+            FOR EACH STATEMENT EXECUTE FUNCTION social_gate_engine_packets_refuse_change();
+    END IF;
+END $$;
+REVOKE UPDATE, DELETE, TRUNCATE ON social_gate_engine_packets FROM PUBLIC;
 CREATE TABLE IF NOT EXISTS social_gate_claims (
     fingerprint TEXT PRIMARY KEY,
     item_id     TEXT NOT NULL,
@@ -186,6 +220,25 @@ def _only_from_release_by_rules() -> None:
         raise GateDBError("rule passes are written only by release_by_rules()")
 
 
+ENGINE_PACKET_COLUMNS = ("fingerprint", "item_id", "path")
+
+
+def _only_from_engine_write() -> None:
+    """Security C1: only the engine's own packet writer records a packet as written by
+    paperclip. Checked at run time on the caller's frame, and by a static test."""
+    frame = sys._getframe(2)
+    if not (frame.f_code.co_name == "_write_packet"
+            and frame.f_globals.get("__name__") == "services.studio_social_engine"):
+        raise GateDBError("engine packets are recorded only by studio_social_engine._write_packet()")
+
+
+def _engine_packet_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    bad = [c for c in ENGINE_PACKET_COLUMNS if not isinstance(row.get(c), str) or not row[c]]
+    if bad:
+        raise GateDBError(f"engine packet record missing {bad}")
+    return {c: row[c] for c in ENGINE_PACKET_COLUMNS}
+
+
 def _rule_pass_row(row: Dict[str, Any]) -> Dict[str, Any]:
     bad = [c for c in RULE_PASS_COLUMNS if not isinstance(row.get(c), str) or not row[c]]
     if bad:
@@ -219,6 +272,7 @@ class MemoryGateDB:
         self._lock = threading.Lock()
         self.approvals: List[Dict[str, Any]] = []
         self.rule_passes: List[Dict[str, Any]] = []
+        self.engine_packets: List[Dict[str, Any]] = []
         self.claims: Dict[str, Dict[str, Any]] = {}
         self.sessions: Dict[str, Dict[str, Any]] = {}
         self.nonces: Dict[str, Dict[str, Any]] = {}
@@ -259,6 +313,17 @@ class MemoryGateDB:
 
     def rule_passes_for_week(self, brand: str, week: str) -> List[Dict[str, Any]]:
         return [dict(r) for r in self.rule_passes if (r["brand"], r["week"]) == (brand, week)]
+
+    # engine packets (append-only)
+    def record_engine_packet(self, row: Dict[str, Any], now: datetime) -> None:
+        _only_from_engine_write()
+        clean = _engine_packet_row(row)
+        with self._lock:
+            if clean not in [{c: r[c] for c in ENGINE_PACKET_COLUMNS} for r in self.engine_packets]:
+                self.engine_packets.append({**clean, "written_at": now})
+
+    def engine_packets_for(self, fp: str) -> List[Dict[str, Any]]:
+        return [dict(r) for r in self.engine_packets if r["fingerprint"] == fp]
 
     # claims: one per Zernio post
     def claim_post(self, fp: str, item_id: str, now: datetime) -> bool:
@@ -418,6 +483,20 @@ class PgGateDB:
 
     def rule_passes_for_week(self, brand: str, week: str) -> List[Dict[str, Any]]:
         return [r for r in self._rule_rows("week", week) if r["brand"] == brand]
+
+    # engine packets (append-only: INSERT and SELECT only)
+    def record_engine_packet(self, row: Dict[str, Any], now: datetime) -> None:
+        _only_from_engine_write()
+        r = _engine_packet_row(row)
+        self._x("INSERT INTO social_gate_engine_packets (fingerprint, item_id, path, written_at) "
+                "VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                (r["fingerprint"], r["item_id"], r["path"], now))
+
+    def engine_packets_for(self, fp: str) -> List[Dict[str, Any]]:
+        cols = ENGINE_PACKET_COLUMNS + ("written_at",)
+        return [dict(zip(cols, r)) for r in self._q(
+            f"SELECT {', '.join(cols)} FROM social_gate_engine_packets "
+            "WHERE fingerprint = %s ORDER BY id", (fp,))]
 
     # claims: one per Zernio post
     def claim_post(self, fp: str, item_id: str, now: datetime) -> bool:

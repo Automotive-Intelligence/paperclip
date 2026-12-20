@@ -352,6 +352,20 @@ def _dump(obj: Any) -> bytes:
     return (json.dumps(obj, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
 
 
+def _with_images(packet: Dict[str, Any], images: Dict[str, bytes]) -> Dict[str, Any]:
+    packet = json.loads(json.dumps(packet))
+    packet["images"] = [{"file": n, "type": "image", "sha256": F.sha256_hex(b)}
+                        for n, b in images.items()]
+    return packet
+
+
+def packet_fingerprint(packet: Dict[str, Any], images: Optional[Dict[str, bytes]] = None) -> str:
+    """The fingerprint write_packet() gives this packet and these exact image bytes:
+    the same one load_item() works out when it reads them back."""
+    images = images or {}
+    return F.fingerprint(item_for(_with_images(packet, images), images))
+
+
 def write_packet(packet: Dict[str, Any], images: Optional[Dict[str, bytes]] = None,
                  *, template: str = "") -> str:
     """Write a new packet in `drafted`, its images, and (if it has images) a review
@@ -359,11 +373,9 @@ def write_packet(packet: Dict[str, Any], images: Optional[Dict[str, bytes]] = No
     packet path. The fingerprint stored in the packet is a label; the gate always
     works it out again."""
     images = images or {}
-    packet = json.loads(json.dumps(packet))
+    packet = _with_images(packet, images)
     packet.setdefault("v", 1)
     packet["state"] = "drafted"
-    packet["images"] = [{"file": n, "type": "image", "sha256": F.sha256_hex(b)}
-                        for n, b in images.items()]
     path = packet_path(packet["brand"], packet["week"], packet["item_id"])
     packet["fingerprint"] = F.fingerprint(item_for(packet, images))
     packet.setdefault("history", []).append(

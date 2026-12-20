@@ -526,6 +526,11 @@ def release_by_rules(li: store.LoadedItem, now: Optional[datetime] = None) -> Di
         raise GateRefused("this item isn't released by rules")
     if li.state in CLOSED_STATES:
         raise GateRefused("this item is already closed")
+    # Security C1: only a packet paperclip's own engine wrote can go out. Read directly:
+    # a database fault stops here and is retried, never read as "not written".
+    if not any(r.get("item_id") == li.item_id and r.get("path") == li.path
+               for r in db.engine_packets_for(li.fingerprint)):
+        return _drop(li, ["paperclip's engine didn't write this item"])
 
     # Read directly: a database fault stops here and is retried, never read as "no pass".
     passed = next(iter(db.rule_passes_for(li.fingerprint)), None)

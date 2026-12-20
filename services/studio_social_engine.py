@@ -205,8 +205,19 @@ def _profile_id(profiles: List[dict], profile_name: str) -> str:
 
 
 def _write_packet(packet: Dict[str, Any], images: Dict[str, bytes], template: str) -> str:
-    """Seam: write one approval-gate packet to avo-telemetry (step 2, section 2)."""
-    from services.social_gate_store import write_packet
+    """Seam: write one approval-gate packet to avo-telemetry (step 2, section 2).
+
+    Security C1: FIRST record the packet's fingerprint, item id and path in paperclip's
+    own Postgres, then write it. The release rules refuse any item without this record,
+    so a packet something else wrote to avo-telemetry is never released. Recording
+    first means the gate tick never sees an engine packet before its record; a record
+    whose packet never arrives releases nothing. A database fault stops the write."""
+    from services.social_gate_db import get_db
+    from services.social_gate_store import packet_fingerprint, packet_path, write_packet
+    get_db().record_engine_packet({
+        "fingerprint": packet_fingerprint(packet, images), "item_id": str(packet["item_id"]),
+        "path": packet_path(packet["brand"], packet["week"], packet["item_id"])},
+        datetime.now(timezone.utc))
     return write_packet(packet, images, template=template)
 
 

@@ -19,6 +19,7 @@ from services import social_gate_db as gdb
 from services import social_gate_release as R
 from services import social_gate_rules as G
 from services import social_gate_store as st
+from services import studio_social_engine as E
 from services import studio_social_gates as SG
 from tests import social_gate_helpers as H
 from tools import zernio_lock as L
@@ -67,20 +68,20 @@ def post(item_id="automotive-p1-linkedin", text=GOOD, *, brand="automotive_intel
     plat = {"platform": platform, "accountId": account}
     if comment:
         plat["platformSpecificData"] = {"firstComment": comment}
-    return st.write_packet(
+    return E._write_packet(                                  # the engine's own writer
         {"item_id": item_id, "road": "zernio", "brand": brand, "brand_display": display,
          "week": H.WEEK, "zernio": {"profile_id": profile, "body": H.zernio_body(
              content=text, platforms=[plat], **body)}},
-        {f"{item_id}.png": image or png()}, template="brand")
+        {f"{item_id}.png": image or png()}, "brand")
 
 
 def pack_item(item_id="worship-p1-facebook", text=WD_GOOD, platform="facebook", image=None):
-    path = st.write_packet(
+    path = E._write_packet(
         {"item_id": item_id, "road": "export", "brand": "worship_digital",
          "brand_display": "Worship Digital", "week": H.WEEK,
          "export": {"pack": "week-of-2027-01-04", "platform": platform, "text": text,
                     "first_comment": None, "when": "2027-01-06 09:00 CT"}},
-        {f"{item_id}.png": image or png()}, template="brand")
+        {f"{item_id}.png": image or png()}, "brand")
     li = st.load_item(path)                                  # drafted at the test's clock
     li.packet["history"][0]["at"] = H.NOW.isoformat()
     st._gh_write(path, st._dump(li.packet), "test")
@@ -318,13 +319,13 @@ def test_a_picture_is_never_used_by_another_post_or_brand(world):
 
 
 def test_a_post_with_no_picture_is_refused(world):
-    path = st.write_packet({"item_id": "automotive-p1-linkedin", "road": "zernio",
+    path = E._write_packet({"item_id": "automotive-p1-linkedin", "road": "zernio",
                             "brand": "automotive_intelligence",
                             "brand_display": "Automotive Intelligence", "week": H.WEEK,
                             "zernio": {"profile_id": "prof1", "body": H.zernio_body(
                                 content=GOOD, platforms=[{"platform": "linkedin",
                                                           "accountId": "acct1"}])}}, {},
-                           template="brand")
+                           "brand")
     assert "exactly one picture" in reasons(path)
 
 
@@ -613,6 +614,82 @@ def test_a_label_failure_after_the_pack_went_out_is_not_a_miss(world, monkeypatc
     R.run_gate_tick(H.later(minutes=5))
     assert state(a) == state(b) == "released" and wrote == [1]
     assert not any("missed" in x for x in world.briefs)
+
+
+# --------------------------------------------------------------------------- Security C1
+def _outside_packet(item_id="automotive-p1-linkedin", text=GOOD, image=None):
+    """A packet written straight to avo-telemetry, as anything else with the token could."""
+    return st.write_packet(
+        {"item_id": item_id, "road": "zernio", "brand": "automotive_intelligence",
+         "brand_display": "Automotive Intelligence", "week": H.WEEK,
+         "zernio": {"profile_id": "prof1", "body": H.zernio_body(
+             content=text, platforms=[{"platform": "linkedin", "accountId": "acct1"}])}},
+        {f"{item_id}.png": image or png()}, template="brand")
+
+
+def test_a_packet_paperclip_didnt_write_is_dropped_even_when_every_rule_passes(world):
+    path = _outside_packet()
+    assert G.check_item(st.load_item(path)).ok is True        # the words and picture are fine
+    world.reviewer.asked.clear()
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "returned"
+    assert world.reviewer.asked == [] and world.db.rule_passes == []
+    assert world.z.writes() == []
+    assert any("engine didn't write" in b for b in world.briefs)
+
+
+def test_an_outside_pack_item_is_dropped_and_never_exported(world):
+    path = st.write_packet(
+        {"item_id": "worship-p1-facebook", "road": "export", "brand": "worship_digital",
+         "brand_display": "Worship Digital", "week": H.WEEK, "pack_size": 1,
+         "export": {"pack": "week-of-2027-01-04", "platform": "facebook", "text": WD_GOOD,
+                    "first_comment": None, "when": "2027-01-06 09:00 CT"}},
+        {"worship-p1-facebook.png": png()}, template="brand")
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "returned" and world.db.rule_passes == []
+
+
+def test_an_engine_record_counts_only_for_its_own_item_and_path(world):
+    path = post()
+    fp = st.load_item(path).fingerprint
+    world.db.engine_packets[0]["path"] = "studio_packets/automotive_intelligence/x/other.json"
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "returned"
+    assert [r["fingerprint"] for r in world.db.engine_packets] == [fp]
+
+
+def test_an_engine_packet_edited_after_it_was_written_is_dropped(world):
+    path = post()
+    li = st.load_item(path)
+    li.packet["zernio"]["body"]["content"] = GOOD + " Changed after writing."
+    st._gh_write(path, st._dump(li.packet), "edit")
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "returned" and world.db.rule_passes == []
+
+
+def test_only_the_engine_writer_can_record_a_packet(world):
+    with pytest.raises(gdb.GateDBError):
+        world.db.record_engine_packet({"fingerprint": "f" * 64, "item_id": "i",
+                                       "path": "p"}, H.NOW)
+    assert world.db.engine_packets == []
+
+
+def test_the_engine_records_before_it_writes_and_a_fault_writes_nothing(world, monkeypatch):
+    monkeypatch.setattr(world.db, "record_engine_packet", lambda row, now: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        post()
+    assert st.list_packet_paths() == []
+
+
+def test_a_database_fault_on_the_engine_record_never_drops_a_post(world, monkeypatch):
+    path = post()
+    real = world.db.engine_packets_for
+    monkeypatch.setattr(world.db, "engine_packets_for", lambda fp: 1 / 0)
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "drafted" and world.reviewer.asked == []
+    monkeypatch.setattr(world.db, "engine_packets_for", real)
+    R.run_gate_tick(H.later(minutes=5))
+    assert state(path) == "released"
 
 
 def test_a_database_fault_on_the_pass_never_drops_a_post(world, monkeypatch):
