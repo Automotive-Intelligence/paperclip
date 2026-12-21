@@ -78,8 +78,10 @@ BRAND_PROMPT_STYLES = {
     "equitypulse": (
         "Calm fintech aesthetic for car owners. Deep navy canvas (#060D1B), never pure "
         "black, with a single emerald accent (#10B981). Quiet lifestyle photography of an "
-        "ordinary car, or abstract navy and emerald forms. NO text, no numbers, no charts, "
-        "no dashboards, no screens, no faces, no car-maker badges, no blue lead-gen look. "
+        "ordinary car at dusk or night: a driveway, a quiet street, a driver's-eye interior. "
+        "Never abstract tech wallpaper, neon lines or rings. NO text, no numbers, no charts, "
+        "no dashboards, no screens, no faces, no plates, no car-maker badges, no blue "
+        "lead-gen look. "
     ),
     # Paper & Purpose (client, Miriam-gated). The palette and the no-people rule
     # are brand law, not taste: P&P imagery is restrained botanicals only, and the
