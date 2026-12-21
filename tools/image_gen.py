@@ -78,7 +78,10 @@ BRAND_PROMPT_STYLES = {
     "equitypulse": (
         "Calm fintech aesthetic for car owners. Deep navy canvas (#060D1B), never pure "
         "black, with a single emerald accent (#10B981). Quiet lifestyle photography of an "
-        "ordinary car at dusk or night: a driveway, a quiet street, a driver's-eye interior. "
+        "ordinary mass-market car at dusk or night, seen from outside at standing eye "
+        "height: a driveway, a quiet street, a close detail of a door. Plain blank grille, "
+        "blank wheel centres, blank trunk lid. Never a car interior, never a luxury or "
+        "status car. "
         "Never abstract tech wallpaper, neon lines or rings. NO text, no numbers, no charts, "
         "no dashboards, no screens, no faces, no plates, no car-maker badges, no blue "
         "lead-gen look. "

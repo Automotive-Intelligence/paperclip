@@ -1050,3 +1050,13 @@ def test_equity_pulse_words_meet_the_same_fixed_rules(text, problem):
     cfg = G._config()["equity_pulse"]
     found = G.text_problems("equity_pulse", cfg, "facebook", text)
     assert (found == []) if problem is None else any(problem in f for f in found), found
+
+
+def test_equity_pulse_pictures_are_not_graded_as_daylight():
+    # Iris, 2026-12-21: the default "neutral daylight" suffix turned navy dusk frames beige,
+    # and interiors failed twice on numerals and emblems.
+    from tools import fal_image, image_gen
+    ep = fal_image.QUALITY_SUFFIX_BY_BRAND["equitypulse"]
+    assert "daylight" not in ep.lower() and "navy" in ep.lower()
+    assert "Never a car interior" in image_gen.BRAND_PROMPT_STYLES["equitypulse"]
+    assert "daylight" in fal_image.QUALITY_SUFFIX.lower()  # other brands unchanged
