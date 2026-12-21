@@ -38,12 +38,13 @@ Step 2 adds:
     the current gate_run(); the record (R5) is found by the fingerprint the lock
     works out itself from the body and those hashes, never by an id the caller
     gives.
-  * BOUND_WRITE_LIST: four writes outside the general allow-list, each with one
+  * BOUND_WRITE_LIST: five writes outside the general allow-list, each with one
     exact method, path and body, each callable from ONE named function only
     (checked at run time on the caller's frame, and by tests/test_social_gate_static.py):
     the approve review (A5, only verify_and_release, after Michael's signature),
     the checker's status-only pull-back to draft (S2-D), and the two reply sends
-    (R11, only verify_and_release). The general allow-list still refuses all four.
+    (R11, only verify_and_release). The general allow-list still refuses all of them. The
+    fifth is the approve review after the release rules pass (release_by_rules).
 
 R2: no function here takes an argument that changes the outcome (no force, no
 skip, no gate_passed, no approval flag), and the lock reads no brand YAML, env
@@ -537,6 +538,9 @@ def upload_media(file_bytes: bytes, filename: str, mime_type: str = "image/png")
 #   approve        A5 / S2-E: POST /posts/{id}/review {"decision": "approve"},
 #                  only from social_gate_release.verify_and_release(), after a valid
 #                  signature for that post's current fingerprint.
+#   approve_rules  The same review call, only from
+#                  social_gate_release.release_by_rules(), after every release rule
+#                  passed for that post's current fingerprint.
 #   pull_back      S2-D: PUT /posts/{id} {"isDraft": true}, status only (no text,
 #                  media or schedule field), only from the checker's
 #                  social_gate_checker.pull_back_to_draft().
@@ -547,6 +551,8 @@ def upload_media(file_bytes: bytes, filename: str, mime_type: str = "image/png")
 BOUND_WRITE_LIST = (
     ("approve", "POST", re.compile(r"^/posts/[A-Za-z0-9_-]+/review$"),
      {"decision"}, ("services.social_gate_release", "verify_and_release")),
+    ("approve_rules", "POST", re.compile(r"^/posts/[A-Za-z0-9_-]+/review$"),
+     {"decision"}, ("services.social_gate_release", "release_by_rules")),
     ("pull_back", "PUT", re.compile(r"^/posts/[A-Za-z0-9_-]+$"),
      {"isDraft"}, ("services.social_gate_checker", "pull_back_to_draft")),
     ("reply_dm", "POST", re.compile(r"^/inbox/conversations/[A-Za-z0-9_-]+/messages$"),
@@ -568,7 +574,7 @@ def check_bound(kind: str, method: str, path: str, body: Any) -> Dict[str, Any]:
         raise ZernioLockRefused(op, f"{kind} allows only {m} on its own path")
     if not isinstance(body, dict) or set(body) != fields:
         raise ZernioLockRefused(op, f"{kind} body must be exactly {sorted(fields)}")
-    if kind == "approve" and body["decision"] != "approve":
+    if kind in ("approve", "approve_rules") and body["decision"] != "approve":
         raise ZernioLockRefused(op, "the approve entry sends decision 'approve' only")
     if kind == "pull_back" and body["isDraft"] is not True:
         raise ZernioLockRefused(op, "the pull-back entry sends isDraft: true only (S2-D)")
@@ -594,6 +600,12 @@ def _bound_call(kind: str, method: str, path: str, body: Dict[str, Any]) -> Dict
 def approve_post(post_id: str) -> Dict[str, Any]:
     """A5: the one approve call. Only verify_and_release() may call this."""
     return _bound_call("approve", "POST", _post_path(post_id, "/review"),
+                       {"decision": "approve"})
+
+
+def approve_post_by_rules(post_id: str) -> Dict[str, Any]:
+    """The approve call after the release rules passed. Only release_by_rules()."""
+    return _bound_call("approve_rules", "POST", _post_path(post_id, "/review"),
                        {"decision": "approve"})
 
 

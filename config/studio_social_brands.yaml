@@ -28,6 +28,13 @@
 # profile). platforms = the platforms to PRODUCE for; the live account set still
 # gates what actually schedules.
 #
+# RELEASE RULES (Dec 20, 2026, Michael: "a human is not the guardrail"): every post is
+# checked by services/social_gate_rules.py and goes out or is dropped. Nobody approves.
+# approved_facts = the ONLY proof figures a post may state ($, %, "3x", "40 dealers use
+# it"). Add one here, as one plain sentence, once it is proven; with none listed, a post
+# that states one is rewritten without it or dropped. Plain numbers in advice ("call 3
+# customers") are fine.
+#
 # allowed_ctas = the ONLY fulfillment paths a post's CTA may direct to. Every
 # entry is a rail that actually EXISTS (a live URL). The Conversion gate is bound
 # to this list: it may NOT write a CTA that promises a DM / comment-keyword reply,
@@ -49,6 +56,7 @@ brands:
     allowed_ctas:
       - "book a free AI diagnostic call at https://automotiveintelligence.io/diagnostic-call"
       - "run the free AI Reality Check at https://automotiveintelligence.io/ai-reality-check"
+    approved_facts: []
   ai_phone_guy:
     # OFF 2026-12-15 (TP ruling 11, Studio Social approval gate): AI Phone Guy was
     # CUT on Dec 10 (Dan Martell foundation: one offer, Agent Driveway). Its social
@@ -84,6 +92,7 @@ brands:
     allowed_ctas:
       - "ask for a free sample of the work first at https://worshipdigital.co/contact"
       - "request a free marketing review at https://worshipdigital.co/contact"
+    approved_facts: []
   agent_empire:
     # MANUAL 2026-09-03 (Michael): Zernio costs real money, so this brand is
     # posted BY HAND. export = produce + gate as usual, then write a paste-ready

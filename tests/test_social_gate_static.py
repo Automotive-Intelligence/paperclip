@@ -49,6 +49,10 @@ EXPECTED_REFS = {
     "approve_post": ["services/social_gate_release.py", "tools/zernio_lock.py"],
     "send_dm_reply": ["services/social_gate_release.py", "tools/zernio_lock.py"],
     "send_comment_reply": ["services/social_gate_release.py", "tools/zernio_lock.py"],
+    "approve_post_by_rules": ["services/social_gate_release.py", "tools/zernio_lock.py"],
+    "insert_rule_pass": ["services/social_gate_db.py", "services/social_gate_release.py"],
+    "record_engine_packet": ["services/social_gate_db.py", "services/studio_social_engine.py"],
+    "engine_packets_for": ["services/social_gate_db.py", "services/social_gate_release.py"],
     "pull_back_post": ["services/social_gate_checker.py", "tools/zernio_lock.py"],
     "insert_approval": ["services/social_gate_db.py", "services/social_gate_release.py"],
     "_bound_call": ["tools/zernio_lock.py"],
@@ -84,6 +88,10 @@ def _calls_in(rel, name):
     ("send_dm_reply", "services/social_gate_release.py", "verify_and_release"),
     ("send_comment_reply", "services/social_gate_release.py", "verify_and_release"),
     ("insert_approval", "services/social_gate_release.py", "verify_and_release"),
+    ("approve_post_by_rules", "services/social_gate_release.py", "release_by_rules"),
+    ("insert_rule_pass", "services/social_gate_release.py", "release_by_rules"),
+    ("record_engine_packet", "services/studio_social_engine.py", "_write_packet"),
+    ("engine_packets_for", "services/social_gate_release.py", "release_by_rules"),
     ("pull_back_post", "services/social_gate_checker.py", "pull_back_to_draft"),
 ])
 def test_each_bound_write_is_called_from_its_one_function(name, rel, fn):
@@ -120,6 +128,39 @@ def test_no_code_updates_or_deletes_an_approval_row():
     # The DB refuses them too (S2-F, tests/test_social_gate_db.py).
     assert "BEFORE UPDATE OR DELETE ON social_gate_approvals" in src
     assert "BEFORE TRUNCATE ON social_gate_approvals" in src
+
+
+def test_the_rule_pass_table_is_append_only_too():
+    pat = re.compile(r"social_gate_rule_passes", re.I)
+    assert sorted(rel for rel in _code_files() if pat.search(_read(rel))) == [
+        "services/social_gate_db.py"]
+    src = _read("services/social_gate_db.py")
+    for verb in ("UPDATE", "DELETE FROM", "TRUNCATE"):
+        assert f"{verb} social_gate_rule_passes".lower() not in src.lower()
+    assert "BEFORE UPDATE OR DELETE ON social_gate_rule_passes" in src
+    assert "BEFORE TRUNCATE ON social_gate_rule_passes" in src
+
+
+def test_the_engine_packet_table_is_append_only_too():
+    pat = re.compile(r"social_gate_engine_packets", re.I)
+    assert sorted(rel for rel in _code_files() if pat.search(_read(rel))) == [
+        "services/social_gate_db.py"]
+    src = _read("services/social_gate_db.py")
+    for verb in ("UPDATE", "DELETE FROM", "TRUNCATE"):
+        assert f"{verb} social_gate_engine_packets".lower() not in src.lower()
+    assert "BEFORE UPDATE OR DELETE ON social_gate_engine_packets" in src
+    assert "BEFORE TRUNCATE ON social_gate_engine_packets" in src
+    from services.social_gate_db import MemoryGateDB, PgGateDB
+    for cls in (MemoryGateDB, PgGateDB):
+        names = [n for n in dir(cls) if "engine" in n.lower()]
+        assert sorted(names) == ["engine_packets_for", "record_engine_packet"], (cls, names)
+
+
+def test_the_engine_records_a_packet_before_writing_it():
+    import inspect
+    from services import studio_social_engine as E
+    src = inspect.getsource(E._write_packet)
+    assert src.index("record_engine_packet(") < src.index("return write_packet(")
 
 
 def test_the_memory_db_has_no_update_or_delete_path_either():
@@ -164,9 +205,9 @@ def test_bound_entries_refuse_anything_but_their_exact_shape(kind, method, path,
         L.check_bound(kind, method, path, body)
 
 
-def test_the_bound_list_is_exactly_four_entries():
-    assert [e[0] for e in L.BOUND_WRITE_LIST] == ["approve", "pull_back", "reply_dm",
-                                                  "reply_comment"]
+def test_the_bound_list_is_exactly_five_entries():
+    assert [e[0] for e in L.BOUND_WRITE_LIST] == ["approve", "approve_rules", "pull_back",
+                                                  "reply_dm", "reply_comment"]
 
 
 def test_no_delete_is_reachable_from_the_gate():

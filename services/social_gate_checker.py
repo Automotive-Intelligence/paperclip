@@ -3,8 +3,8 @@
 Studio Social approval gate, step 2, section 6 (A4, G5, S3, S2-D).
 
   * Profiles are listed LIVE from Zernio every run, never from config (G5).
-  * Any scheduled Zernio post WITHOUT a verified approval record for its current
-    fingerprint is pulled back to draft. That includes a post approved in the
+  * Any scheduled Zernio post WITHOUT a release proof (the release rules passed it,
+    or a verified approval) for its current fingerprint is pulled back to draft. That includes a post approved in the
     Zernio dashboard, by anyone, Michael included: he approves on the page only.
   * The fingerprint is worked out from Zernio's own copy of the post. Its media
     must be URLs the lock uploaded and recorded with their hashes (S2-2).
@@ -32,6 +32,7 @@ from services import social_gate_fingerprint as F
 logger = logging.getLogger(__name__)
 
 LIVE_LOOKBACK = timedelta(days=2)
+UNREADABLE_GRACE = timedelta(minutes=35)      # two checker runs
 PULL_BACK_STATUSES = ("scheduled",)
 LIVE_STATUSES = ("publishing", "published", "partial")
 
@@ -68,12 +69,25 @@ def post_fingerprint(post: Dict[str, Any], profile_id: str) -> str:
 
 
 def is_proven(post: Dict[str, Any], profile_id: str) -> bool:
-    from services.social_gate_release import verified_approval_for
+    from services.social_gate_release import release_proof_for
     try:
         fp = post_fingerprint(post, profile_id)
     except Exception:  # noqa: BLE001 - unreadable or unfingerprintable is unproven
         return False
-    return verified_approval_for(fp) is not None
+    return release_proof_for(fp) is not None
+
+
+def _proofs_readable() -> bool:
+    """Can the gate's own records be read? If not, no post can be proven, good or bad."""
+    from services.social_gate_db import get_db
+    try:
+        get_db().rule_passes_for("0" * 64)
+        get_db().approvals_for("0" * 64)
+        get_db().upload_sha("https://none.invalid/")
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[gate-checker] the gate's records are unreadable: %s", type(e).__name__)
+        return False
 
 
 def pull_back_to_draft(post: Dict[str, Any]) -> Dict[str, Any]:
@@ -109,6 +123,11 @@ def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
         _brief("Approval checker: Zernio profiles unreadable, nothing checked",
                f"gate:r8:profiles:{now:%Y-%m-%dT%H}")
         return out
+    readable = _proofs_readable()
+    if not readable:
+        out["failures"].append("the gate's records are unreadable")
+        _brief("Approval checker: the gate's own records are unreadable",
+               f"gate:r8:records:{now:%Y-%m-%dT%H}")
     for prof in profiles:
         pid = str((prof or {}).get("_id") or "")
         if not pid:
@@ -136,6 +155,15 @@ def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
             out["posts_checked"] += 1
             if is_proven(post, pid):
                 continue
+            readable = _proofs_readable()             # a fault can start mid-run
+            if readable and is_proven(post, pid):
+                continue
+            if not readable:
+                # A short database fault must not cancel the week. Wait for the next run,
+                # unless the post would go out before then: that one is pulled back.
+                slot = _parse(post.get("scheduledFor"))
+                if slot is not None and slot - now > UNREADABLE_GRACE:
+                    continue
             try:
                 res = pull_back_to_draft(post)
             except Exception as e:  # noqa: BLE001
@@ -154,7 +182,7 @@ def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
             if went_live is not None and went_live < now - LIVE_LOOKBACK:
                 continue
             out["posts_checked"] += 1
-            if is_proven(post, pid):
+            if not readable or is_proven(post, pid):
                 continue
             out["live_unproven"].append(str(post.get("_id") or ""))
             _brief("Approval checker: a LIVE post has no verified approval (reported, not "

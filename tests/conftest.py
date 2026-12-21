@@ -1,4 +1,6 @@
 """Test-wide guards."""
+import hashlib
+
 import pytest
 
 
@@ -71,7 +73,9 @@ class FakeTelemetry:
                 continue
             seen.add(name)
             out.append({"name": name, "type": "dir" if "/" in rest else "file",
-                        "path": prefix + name})
+                        "path": prefix + name,
+                        "sha": hashlib.sha1(
+                            b"blob %d\0" % len(self.files[p]) + self.files[p]).hexdigest()})
         return out
 
 
@@ -93,9 +97,16 @@ def _offline_social_gate(monkeypatch):
     monkeypatch.setattr(st, "_gh_read", fake.read)
     monkeypatch.setattr(st, "_gh_list", fake.list)
     monkeypatch.setattr(st, "_gh_write", fake.write)
+    # Tests of the passkey road run with the release rules off; tests of the rules
+    # turn them on. test_social_gate_rules.py asserts the shipped value.
+    from services import social_gate_rules as gr
+    monkeypatch.setattr(gr, "RULES_RELEASE_ON", False)
     db = gdb.MemoryGateDB()
     monkeypatch.setattr(gdb, "_DB", db)
     st.forget_loaded()
+    from services import social_gate_release as gr_release
+    gr_release._CLOSED.clear()
+    gr_release._TRIED.clear()
     fake.db = db
     yield fake
     st.forget_loaded()

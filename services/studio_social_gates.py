@@ -143,6 +143,64 @@ def strip_body_links(posts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+MAX_RULE_REWRITES = 2
+
+
+def fix_against_rules(posts: List[Dict[str, Any]], brand_cfg: Dict[str, Any]
+                      ) -> Dict[str, Any]:
+    """Check every platform's words against the same fixed rules the release gate uses
+    (social_gate_rules.text_problems), and have the writer fix what fails, at most
+    MAX_RULE_REWRITES times. Words that still fail are dropped here. This only raises
+    the yield: the gate checks everything again before anything goes out."""
+    import json as _json
+    from services.social_gate_rules import text_problems
+    key = str(brand_cfg.get("brand_key") or brand_cfg.get("business_key") or "")
+
+    def failing() -> Dict[str, Dict[str, List[str]]]:
+        out: Dict[str, Dict[str, List[str]]] = {}
+        for p in posts:
+            for plat, text in p["platforms"].items():
+                probs = text_problems(key, brand_cfg, plat, text)
+                if probs:
+                    out.setdefault(p["key"], {})[plat] = probs
+        return out
+
+    bad = failing()
+    for _ in range(MAX_RULE_REWRITES):
+        if not bad:
+            break
+        system = (
+            "You fix social posts for %s so they pass fixed rules. Voice: %s. Change only "
+            "what the problems name. Remove a figure or claim you can't support; never "
+            "swap in a new one. The only links allowed are in this list:\n%s\nNo em dashes."
+            % (brand_cfg.get("display_name", ""), brand_cfg.get("voice", ""),
+               "\n".join(f"- {c}" for c in brand_cfg.get("allowed_ctas") or []) or "(none)"))
+        ask = [{"key": p["key"], "platforms": {
+            pl: {"text": p["platforms"][pl], "problems": probs}
+            for pl, probs in bad[p["key"]].items()}} for p in posts if p["key"] in bad]
+        try:
+            out = llm_json(system, "Return ONLY JSON: {\"posts\": {\"<key>\": {\"<platform>\": "
+                           "\"fixed text\"}}}.\n\n" + _json.dumps(ask), max_tokens=6000)
+        except LLMError as e:
+            logger.warning("[studio-social] rule rewrite errored: %s", e)
+            break
+        fixed = out.get("posts") if isinstance(out.get("posts"), dict) else {}
+        for p in posts:
+            mine = fixed.get(p["key"])
+            for plat in bad.get(p["key"], {}):
+                new = mine.get(plat) if isinstance(mine, dict) else None
+                if isinstance(new, str) and new.strip():
+                    p["platforms"][plat] = sanitize_em_dashes(new)
+        bad = failing()
+
+    dropped = []
+    for p in posts:
+        for plat, probs in bad.get(p["key"], {}).items():
+            p["platforms"].pop(plat, None)
+            dropped.append({"key": f"{p['key']} ({plat})", "reason": "; ".join(probs)})
+    return {"posts": [p for p in posts if p["platforms"]], "dropped": dropped}
+
+
 def conversion_review(posts: List[Dict[str, Any]], brand_cfg: Dict[str, Any]) -> Dict[str, Any]:
     ctas = brand_cfg.get("allowed_ctas") or []
     cta_block = ("\n".join(f"  - {c}" for c in ctas)

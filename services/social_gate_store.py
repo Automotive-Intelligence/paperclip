@@ -22,6 +22,7 @@ never a packet or path a caller hands in.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -78,7 +79,8 @@ def _gh_list(path: str) -> List[Dict[str, str]]:
     if r.status_code == 404:
         return []
     r.raise_for_status()
-    return [{"name": e.get("name"), "type": e.get("type"), "path": e.get("path")}
+    return [{"name": e.get("name"), "type": e.get("type"), "path": e.get("path"),
+             "sha": e.get("sha")}
             for e in (r.json() or []) if isinstance(e, dict)]
 
 
@@ -154,6 +156,7 @@ class LoadedItem:
     iris_ok: bool
     iris_problem: str = ""
     item: Dict[str, Any] = field(default_factory=dict)   # the fingerprinted item
+    blob_sha: str = ""                             # GitHub's hash, from the bytes read
 
     @property
     def road(self) -> str:
@@ -229,6 +232,13 @@ def iris_problem(verdict: Any, image_shas: List[str]) -> str:
     return ""
 
 
+def picture_ok(li: LoadedItem) -> bool:
+    """The picture was checked: by Iris for these exact bytes, or by the release rules
+    for this exact item (its fingerprint holds the picture's SHA-256)."""
+    from services.social_gate_rules import rules_pass_for
+    return li.iris_ok or rules_pass_for(li.fingerprint) is not None
+
+
 def load_item(path: str) -> LoadedItem:
     """Read one packet, its images and its Iris verdict from avo-telemetry, and work
     out the fingerprint and the Iris match from scratch (D1)."""
@@ -243,7 +253,8 @@ def load_item(path: str) -> LoadedItem:
         raise PacketError("packet isn't JSON") from e
     if not isinstance(packet, dict) or packet.get("road") not in F.ROADS:
         raise PacketError("packet has no road")
-    _safe(packet.get("item_id"), "item id")
+    if path != packet_path(packet.get("brand"), packet.get("week"), packet.get("item_id")):
+        raise PacketError("the packet's brand, week and item id don't match where it is filed")
     folder = path.rsplit("/", 1)[0]
     images: Dict[str, bytes] = {}
     for img in packet.get("images") or []:
@@ -262,7 +273,8 @@ def load_item(path: str) -> LoadedItem:
         verdict = None
     problem = iris_problem(verdict, shas)
     loaded = LoadedItem(path=path, packet=packet, images=images, image_shas=shas,
-                        fingerprint=fp, iris_ok=not problem, iris_problem=problem, item=item)
+                        fingerprint=fp, iris_ok=not problem, iris_problem=problem, item=item,
+                        blob_sha=hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest())
     with _LOADED_LOCK:
         _LOADED[fp] = loaded
     return loaded
@@ -295,7 +307,7 @@ def record_for_zernio_body(body: Dict[str, Any], media: List[Dict[str, str]]
             return {"iris_verdict": "not_required", "image_sha256": "",
                     "packet_fingerprint": li.fingerprint, "post_id": li.item_id,
                     "profile_id": profile}
-        return {"iris_verdict": "pass" if li.iris_ok else (li.iris_problem or "missing"),
+        return {"iris_verdict": "pass" if picture_ok(li) else (li.iris_problem or "missing"),
                 "image_sha256": li.image_shas[0] if li.image_shas else "",
                 "packet_fingerprint": li.fingerprint, "post_id": li.item_id,
                 "profile_id": profile}
@@ -308,14 +320,18 @@ def forget_loaded() -> None:
 
 
 # --------------------------------------------------------------------------- listing
-def list_packet_paths(*, weeks_back: int = 3, weeks_ahead: int = 3,
-                      today: Optional[date] = None) -> List[str]:
-    """Every packet in the week folders near today, newest weeks last. A listing
+def list_packet_paths(**kw) -> List[str]:
+    return [p for p, _ in list_packets(**kw)]
+
+
+def list_packets(*, weeks_back: int = 3, weeks_ahead: int = 3,
+                 today: Optional[date] = None) -> List[Tuple[str, str]]:
+    """(path, GitHub's hash of the file) for every packet in the week folders near today, newest weeks last. A listing
     error raises: the caller reports it, never reads it as 'nothing waiting'."""
     today = today or datetime.now(timezone.utc).date()
     lo = (today - timedelta(weeks=weeks_back)).isoformat()
     hi = (today + timedelta(weeks=weeks_ahead + 1)).isoformat()
-    out: List[str] = []
+    out: List[Tuple[str, str]] = []
     for b in _gh_list(PACKET_ROOT):
         if b.get("type") != "dir" or not _SAFE.match(b.get("name") or "") \
                 or b["name"].startswith("_"):
@@ -326,13 +342,28 @@ def list_packet_paths(*, weeks_back: int = 3, weeks_ahead: int = 3,
                 continue
             for f in _gh_list(f"{PACKET_ROOT}/{b['name']}/{wk}"):
                 if f.get("type") == "file" and _is_packet_name(f.get("name") or ""):
-                    out.append(f"{PACKET_ROOT}/{b['name']}/{wk}/{f['name']}")
+                    out.append((f"{PACKET_ROOT}/{b['name']}/{wk}/{f['name']}",
+                                str(f.get("sha") or "")))
     return sorted(out)
 
 
 # --------------------------------------------------------------------------- writing
 def _dump(obj: Any) -> bytes:
     return (json.dumps(obj, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _with_images(packet: Dict[str, Any], images: Dict[str, bytes]) -> Dict[str, Any]:
+    packet = json.loads(json.dumps(packet))
+    packet["images"] = [{"file": n, "type": "image", "sha256": F.sha256_hex(b)}
+                        for n, b in images.items()]
+    return packet
+
+
+def packet_fingerprint(packet: Dict[str, Any], images: Optional[Dict[str, bytes]] = None) -> str:
+    """The fingerprint write_packet() gives this packet and these exact image bytes:
+    the same one load_item() works out when it reads them back."""
+    images = images or {}
+    return F.fingerprint(item_for(_with_images(packet, images), images))
 
 
 def write_packet(packet: Dict[str, Any], images: Optional[Dict[str, bytes]] = None,
@@ -342,11 +373,9 @@ def write_packet(packet: Dict[str, Any], images: Optional[Dict[str, bytes]] = No
     packet path. The fingerprint stored in the packet is a label; the gate always
     works it out again."""
     images = images or {}
-    packet = json.loads(json.dumps(packet))
+    packet = _with_images(packet, images)
     packet.setdefault("v", 1)
     packet["state"] = "drafted"
-    packet["images"] = [{"file": n, "type": "image", "sha256": F.sha256_hex(b)}
-                        for n, b in images.items()]
     path = packet_path(packet["brand"], packet["week"], packet["item_id"])
     packet["fingerprint"] = F.fingerprint(item_for(packet, images))
     packet.setdefault("history", []).append(

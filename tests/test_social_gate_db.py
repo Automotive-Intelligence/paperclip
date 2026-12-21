@@ -165,3 +165,63 @@ def test_pg_registration_rows_carry_their_window_id(pg):
     rows = pg.registrations_all()
     assert [(r["credential_id"], r["window_id"]) for r in rows] == [("c1", "w-old"),
                                                                     ("c2", "w-new")]
+
+
+# --------------------------------------------------------------------------- rule passes
+def test_pg_rule_passes_round_trip_and_are_append_only(pg, pg_url, monkeypatch):
+    from services.database import DatabaseError
+    row = {"fingerprint": "f" * 64, "road": "zernio", "item_id": "b-p1-x", "brand": "b",
+           "week": H.WEEK, "platform": "x", "day": "2027-01-06", "image_sha256": "a" * 64,
+           "rules_version": "v"}
+    with pytest.raises(gdb.GateDBError):
+        pg.insert_rule_pass(row, H.NOW)
+    monkeypatch.setattr(gdb, "_only_from_release_by_rules", lambda: None)
+    pg.insert_rule_pass(row, H.NOW)
+    pg.insert_rule_pass(row, H.NOW)                          # the same item is one row
+    assert len(pg.rule_passes_for("f" * 64)) == 1
+    assert pg.rule_passes_for_image("a" * 64)[0]["item_id"] == "b-p1-x"
+    assert len(pg.rule_passes_for_week("b", H.WEEK)) == 1
+    assert pg.rule_passes_for_week("b", "other") == [] == pg.rule_passes_for_week("c", H.WEEK)
+    pg.insert_rule_pass({**row, "fingerprint": "e" * 64}, H.NOW)      # same page, same day
+    assert pg.rule_passes_for("e" * 64) == []
+    for stmt in ("UPDATE social_gate_rule_passes SET brand = 'c'",
+                 "DELETE FROM social_gate_rule_passes", "TRUNCATE social_gate_rule_passes"):
+        with pytest.raises(DatabaseError, match="append-only"):
+            _sql(pg_url, stmt)
+    assert len(pg.rule_passes_for_week("b", H.WEEK)) == 1
+
+
+def test_pg_engine_packets_round_trip_and_are_append_only(pg, pg_url, monkeypatch):
+    from services.database import DatabaseError
+    row = {"fingerprint": "f" * 64, "item_id": "b-p1-x", "path": "studio_packets/b/w/b-p1-x.json"}
+    with pytest.raises(gdb.GateDBError):
+        pg.record_engine_packet(row, H.NOW)
+    assert pg.engine_packets_for("f" * 64) == []
+    monkeypatch.setattr(gdb, "_only_from_engine_write", lambda: None)
+    pg.record_engine_packet(row, H.NOW)
+    pg.record_engine_packet(row, H.NOW)                      # the same packet is one row
+    got = pg.engine_packets_for("f" * 64)
+    assert [(r["item_id"], r["path"]) for r in got] == [(row["item_id"], row["path"])]
+    with pytest.raises(gdb.GateDBError):
+        pg.record_engine_packet({**row, "path": ""}, H.NOW)
+    for stmt in ("UPDATE social_gate_engine_packets SET path = 'x'",
+                 "DELETE FROM social_gate_engine_packets", "TRUNCATE social_gate_engine_packets"):
+        with pytest.raises(DatabaseError, match="append-only"):
+            _sql(pg_url, stmt)
+    assert len(pg.engine_packets_for("f" * 64)) == 1
+
+
+def test_pg_a_post_is_claimed_once(pg):
+    assert pg.post_claim("f" * 64) is None
+    assert pg.claim_post("f" * 64, "i1", H.NOW) is True
+    assert pg.claim_post("f" * 64, "i2", H.NOW) is False
+    pg.drop_claim("f" * 64, H.later(minutes=1))              # another run's claim: kept
+    assert pg.post_claim("f" * 64) is not None
+    pg.drop_claim("f" * 64, pg.post_claim("f" * 64)["claimed_at"])
+    assert pg.claim_post("f" * 64, "i3", H.NOW) is True
+    pg.set_claim_post("f" * 64, "post1")
+    pg.set_claim_post("f" * 64, "post2")                     # the first id stays
+    pg.drop_claim("f" * 64, H.NOW)                           # a sent post keeps its claim
+    row = pg.post_claim("f" * 64)
+    assert (row["item_id"], row["post_id"]) == ("i3", "post1")
+    assert H.NOW - row["claimed_at"] == H.NOW - H.NOW

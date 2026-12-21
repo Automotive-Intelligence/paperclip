@@ -190,6 +190,17 @@ def _good_log(client):
     return soft, reg, _log()
 
 
+def _open_source():
+    """The passkey module as it would read if the window were reopened in code."""
+    src = open(PASSKEY_FILE, encoding="utf-8").read()
+    assert src.count("\nREGISTRATION_WINDOW_OPEN = False\n") == 1
+    return src.replace("\nREGISTRATION_WINDOW_OPEN = False\n", "\nREGISTRATION_WINDOW_OPEN = True\n")
+
+
+def _open_copy(target):
+    target.write_text(_open_source())
+
+
 def _load(path):
     spec = importlib.util.spec_from_file_location("pinned_passkey_under_test", path)
     mod = importlib.util.module_from_spec(spec)
@@ -200,7 +211,7 @@ def _load(path):
 def test_pin_candidate_writes_only_the_three_pin_lines_from_the_log(client, gate_fakes, tmp_path):
     soft, reg, log = _good_log(client)
     target = tmp_path / "social_gate_passkey.py"
-    shutil.copy(PASSKEY_FILE, target)
+    _open_copy(target)
     before = target.read_text().splitlines()
     pin = passkey.pin_candidate(log, said_at=H.later(minutes=2), write_to=str(target))
     after = target.read_text().splitlines()
@@ -222,7 +233,7 @@ def test_the_pinned_key_from_the_log_approves_and_nothing_else_does(client, gate
                                                                     monkeypatch, tmp_path):
     soft, reg, log = _good_log(client)
     target = tmp_path / "p.py"
-    shutil.copy(PASSKEY_FILE, target)
+    _open_copy(target)
     passkey.pin_candidate(log, said_at=H.NOW, write_to=str(target))
     pinned = _load(str(target))
     for name in ("PINNED_CREDENTIAL", "PIN_CONFIRMED_BY_TP", "REGISTRATION_WINDOW_OPEN"):
@@ -248,7 +259,7 @@ def test_the_pinned_key_from_the_log_approves_and_nothing_else_does(client, gate
 def test_pin_candidate_refuses_and_writes_nothing(client, gate_fakes, tmp_path, mutate, match):
     _, _, log = _good_log(client)
     target = tmp_path / "p.py"
-    shutil.copy(PASSKEY_FILE, target)
+    _open_copy(target)
     before = target.read_bytes()
     with pytest.raises(passkey.PasskeyRefused, match=match):
         passkey.pin_candidate(mutate(log), said_at=H.NOW, write_to=str(target))
@@ -262,17 +273,26 @@ def test_the_pin_tool_runs_pin_candidate_from_an_exported_log(client, gate_fakes
     rows = [{**r, "at": r["at"].isoformat()} for r in log]
     (tmp_path / "log.json").write_text(json.dumps(rows))
     target = tmp_path / "p.py"
-    shutil.copy(PASSKEY_FILE, target)
+    _open_copy(target)
     monkeypatch.setattr(gate_pin, "PASSKEY_FILE", str(target))
     assert gate_pin.main(["gate_pin", str(tmp_path / "log.json"), "2027-01-04T09:01:00-06:00"]) == 0
     assert _load(str(target)).PINNED_CREDENTIAL["credential_id"] == reg["credential_id"]
-    shutil.copy(PASSKEY_FILE, target)
+    _open_copy(target)
     assert gate_pin.main(["gate_pin", str(tmp_path / "log.json"), "2027-01-04T12:00:00-06:00"]) == 3
-    assert target.read_bytes() == open(PASSKEY_FILE, "rb").read()
+    assert target.read_text() == _open_source()
 
 
-def test_the_shipped_file_is_unpinned_and_pinnable_in_exactly_three_lines():
+def test_the_shipped_window_is_closed_and_cannot_be_pinned():
+    """Dec 20, 2026: posts go out on the release rules, so no key is needed."""
     src = open(PASSKEY_FILE, encoding="utf-8").read()
+    assert "\nREGISTRATION_WINDOW_OPEN = False\n" in src
+    assert "\nPINNED_CREDENTIAL: Optional[Dict[str, str]] = None\n" in src
+    with pytest.raises(passkey.PasskeyRefused):
+        passkey.pin_source(src, {"credential_id": "A" * 22, "public_key": "B" * 100})
+
+
+def test_a_reopened_file_is_pinnable_in_exactly_three_lines():
+    src = _open_source()
     out = passkey.pin_source(src, {"credential_id": "A" * 22, "public_key": "B" * 100})
     diff = [i for i, (a, b) in enumerate(zip(src.split("\n"), out.split("\n"))) if a != b]
     assert len(diff) == 3 and len(src.split("\n")) == len(out.split("\n"))
@@ -298,7 +318,7 @@ def test_one_failed_verification_then_a_good_registration_pins(client, gate_fake
     assert _register(client, soft).status_code == 200
     assert _candidate(client, soft).status_code == 200
     target = tmp_path / "p.py"
-    shutil.copy(PASSKEY_FILE, target)
+    _open_copy(target)
     pin = passkey.pin_candidate(_log(), said_at=H.NOW, write_to=str(target))
     assert pin["credential_id"] == H.b64url(soft.cred_id)
     assert [x["outcome"] for x in _log()] == [passkey.VERIFY_FAILED, "registered",
@@ -336,7 +356,7 @@ def test_reopening_takes_a_new_window_id_in_code(client, gate_fakes, monkeypatch
     assert _register(client, soft).status_code == 200
     assert _candidate(client, soft).status_code == 200
     target = tmp_path / "p.py"
-    shutil.copy(PASSKEY_FILE, target)
+    _open_copy(target)
     assert passkey.pin_candidate(_log(), said_at=H.NOW,
                                  write_to=str(target))["credential_id"] == H.b64url(soft.cred_id)
     assert [r["window_id"] for r in _log()] == [first_window] * 4 + ["2027-01-05-w2"] * 2

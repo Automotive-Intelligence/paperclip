@@ -46,7 +46,10 @@ def _app():
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    # The shipped window is closed (test_social_gate_cutover.py asserts it). These
+    # tests cover what a reopened window would do.
+    monkeypatch.setattr(passkey, "REGISTRATION_WINDOW_OPEN", True)
     return TestClient(_app(), base_url=GATE)
 
 
