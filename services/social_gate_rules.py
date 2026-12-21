@@ -70,6 +70,7 @@ BRAND_PICTURES = {
     "worship_digital": "worshipdigital",
     "ai_phone_guy": "aiphoneguy",
     "agent_empire": "agentempire",
+    "equity_pulse": "equitypulse",
 }
 
 # Rule 4. Names one brand's post may not carry for another brand.
