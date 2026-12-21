@@ -26,6 +26,21 @@ class GenerationError(Exception):
     pass
 
 
+# Dec 20 batch: the picture check dropped 6 of 7 AvI and 3 of 3 WD pictures, almost all
+# for garbled text on screens, calculators and calendars, or car shapes. The image model
+# can't draw readable text, so a picture must have nothing that could carry text.
+PICTURE_RULES = (
+    "PICTURE RULES for image_prompt (a picture that breaks one is thrown away):\n"
+    "- Nothing that could show text or numbers: no screens, monitors, laptops, phones or "
+    "tablets with anything visible on them, no dashboards, charts, documents, notes, "
+    "calendars, calculators, clocks, signs, storefronts, labels or packaging.\n"
+    "- No vehicles of any kind, no car parts, no showrooms or car lots.\n"
+    "- No faces, no hands or handshakes. No logos, badges or brand names.\n"
+    "- Follow the BRAND LOOK exactly. Describe one simple photographic scene in it, with "
+    "nothing in it that carries writing. Say the colors, the camera angle and the light.\n"
+)
+
+
 def _system_prompt(brand_cfg: Dict[str, Any], platforms: List[str]) -> str:
     plats = ", ".join(platforms)
     compliance = ""
@@ -50,16 +65,22 @@ def _system_prompt(brand_cfg: Dict[str, Any], platforms: List[str]) -> str:
         "HARD GUARDRAILS (violating any is a failure):\n"
         "- NO em-dashes anywhere. Use periods, commas, or colons.\n"
         "- NO fabricated stats. Every number must be real and first-party, else use none.\n"
+        "- NO claim stated as fact about what most stores or businesses do, what something "
+        "costs, or what result it brings. Put it as a question the reader can check "
+        "themselves, or as one everyday scenario that names no one.\n"
         "- One clear CTA per post, matched to the funnel stage; lead with the stake, not a self-intro.\n"
         "- No Agent-Empire jargon (no '22 agents', '5 rivers', '3 live CRMs'); translate to the buyer's value.\n"
         "- Platform-native length: X <= 280 chars INCLUDING any link; LinkedIn 1-3 short paragraphs; "
         "Facebook conversational; Instagram caption with a hook first line.\n\n"
+        + PICTURE_RULES
+        + (f"BRAND LOOK: {brand_cfg['picture_look']}\n" if brand_cfg.get("picture_look") else "")
+        + "\n"
         "The JSON object must have EXACTLY this shape:\n"
         '{ "posts": [ {\n'
         '   "key": "p1",                      // stable id, p1..pN\n'
         '   "theme": "one-line topic",\n'
         '   "platforms": { %s },              // ONLY these platforms, each a ready-to-post string\n'
-        '   "image_prompt": "a cinematic, on-brand scene with NO rendered text, NO logos/badges, NO faces"\n'
+        '   "image_prompt": "one simple on-brand scene that follows the PICTURE RULES"\n'
         " } ] }\n"
         "Every post MUST include every listed platform key with non-empty copy, and exactly one image_prompt."
         % ", ".join(f'"{p}": "..."' for p in platforms)

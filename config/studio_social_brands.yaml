@@ -53,6 +53,9 @@ brands:
     voice: "restrained, diagnostic, anti-hype, operator-grounded; speaks to dealership GMs and dealers"
     # No Agent-Empire jargon (22 agents / 5 rivers / 3 live CRMs) -- translate to dealer value.
     themes_note: "dealer AI value: lead response, un-worked equity, vendor-guarantee scrutiny, time saved. No OEM vehicle hero shots (recognizable-OEM = hard fail); prefer abstract data/interior/operator scenes."
+    # Dec 21: what the brand's approved reference pictures look like, in words, so the
+    # writer's picture prompt matches them (the release reviewer compares against them).
+    picture_look: "photographic and moody: a quiet dealership or office workspace at dusk or night, dark navy and deep blue with warm amber lamp light, soft glow and shallow depth of field, clean and modern, no people in focus"
     allowed_ctas:
       - "book a free AI diagnostic call at https://automotiveintelligence.io/diagnostic-call"
       - "run the free AI Reality Check at https://automotiveintelligence.io/ai-reality-check"
@@ -86,6 +89,7 @@ brands:
     platforms: ["facebook", "linkedin", "instagram", "x"]
     voice: "full-service SMB marketing agency for the 380 corridor; practical, results-first; NOT faith-centered"
     themes_note: "SMB marketing: reporting clarity, stop-boosting-random-posts, local lead gen. Not churchy."
+    picture_look: "photographic, bright and warm: a small marketing office by daylight, a tidy desk by a window, a notebook and a coffee mug, a meeting table with two chairs, natural wood, greens and soft white, friendly and grounded, never dark or neon, no shops or goods for sale"
     # Deep-link confirmed 2026-11-09: WD has no /free-sample route (404); the
     # free-sample ask lands on /contact (200). Never an invented deep-link, never
     # a DM/comment keyword.

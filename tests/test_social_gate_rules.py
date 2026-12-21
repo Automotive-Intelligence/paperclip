@@ -917,3 +917,66 @@ def test_words_that_still_fail_are_dropped_after_two_tries(monkeypatch):
 def test_clean_words_cost_no_model_call(monkeypatch):
     monkeypatch.setattr(SG, "llm_json", lambda *a, **k: 1 / 0)
     assert SG.fix_against_rules(_posts(GOOD), _avi())["dropped"] == []
+
+
+# --------------------------------------------------------------------------- Security L2, L3
+def test_the_stop_switch_stops_everything_and_voids_old_passes(world, monkeypatch):
+    path = post()
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "released"
+    zpost = next(iter(world.z.posts.values()))
+    assert C.is_proven(zpost, "prof1") is True
+    monkeypatch.setenv("SOCIAL_GATE_STOP", "1")
+    assert G.rules_on() is False and C.is_proven(zpost, "prof1") is False
+    other = post("automotive-p2-linkedin", "Other words.", image=png("red"),
+                 scheduledFor="2027-01-07T09:00:00")          # another day: one a day per page
+    assert R.run_gate_tick(H.later(minutes=5)) == {"ok": True, "stopped": True}
+    assert state(other) == "drafted" and len(world.z.posts) == 1
+    assert any("stopped" in b for b in world.briefs)
+    with pytest.raises(R.GateRefused):
+        R.release_by_rules(st.load_item(other), H.NOW)
+    monkeypatch.setenv("SOCIAL_GATE_STOP", "")                # cleared: the rules resume
+    assert G.rules_on() is True and C.is_proven(zpost, "prof1") is True
+    R.run_gate_tick(H.later(minutes=10))
+    assert state(other) == "released"
+
+
+@pytest.mark.parametrize("value", ["0", "false", "no", "off"])
+def test_any_value_of_the_stop_switch_stops(world, monkeypatch, value):
+    monkeypatch.setenv("SOCIAL_GATE_STOP", value)
+    assert G.rules_on() is False
+
+
+def test_the_stop_switch_is_the_only_setting_and_it_only_stops():
+    from services import social_gate_stop as S
+    src = open(S.__file__, encoding="utf-8").read()
+    assert re.findall(r"environ\.get\((\w+)\)", src) == ["STOP_VAR"]
+    assert src.count("environ") == 1 and "getenv" not in src
+    assert S.STOP_VAR == "SOCIAL_GATE_STOP"
+    rules_src = open(G.__file__, encoding="utf-8").read()
+    assert "return RULES_RELEASE_ON is True and not stopped()" in rules_src
+
+
+def test_a_pass_under_retired_rules_stops_counting_and_the_item_is_dropped(world, monkeypatch):
+    path = post()
+    R.run_gate_tick(H.NOW)
+    zpost = next(iter(world.z.posts.values()))
+    pack = pack_item(image=png("green"))
+    R.run_gate_tick(H.later(minutes=5))
+    assert state(pack) == "approved"
+    assert state(path) == "released" and C.is_proven(zpost, "prof1") is True
+    monkeypatch.setattr(G, "RETIRED_RULES_VERSIONS", (G.RULES_VERSION,))
+    assert C.is_proven(zpost, "prof1") is False               # the checker pulls it back
+    assert G.rules_pass_for(st.load_item(path).fingerprint) is None
+    R.run_gate_tick(H.later(minutes=10))
+    assert state(pack) == "returned"                           # an approved pack item goes too
+    li = st.load_item(pack)
+    assert "tightened" in li.packet["history"][-1].get("note", "")
+
+
+def test_the_reviewer_asks_about_brand_safety(world):
+    assert "safe_for_brand" in G.QUESTIONS
+    world.reviewer.answer = {**{k: True for k in G.QUESTIONS}, "safe_for_brand": False}
+    path = post()
+    R.run_gate_tick(H.NOW)
+    assert state(path) == "returned" and world.z.writes() == []

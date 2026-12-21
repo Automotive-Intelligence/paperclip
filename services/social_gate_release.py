@@ -133,7 +133,7 @@ def is_waiting(li: store.LoadedItem, now: datetime) -> bool:
     """Waiting for Michael: the right state for its road, Iris passed (if it has an
     image), not expired, not already approved. While the release rules are on, posts
     and packs never wait for him."""
-    if rules.RULES_RELEASE_ON and li.road in rules.ROADS:
+    if rules.RULES_RELEASE_ON and li.road in rules.ROADS:   # stopped: still never waits for him
         return False
     if li.state not in WAITING_STATES.get(li.road, ()):
         return False
@@ -522,7 +522,7 @@ def release_by_rules(li: store.LoadedItem, now: Optional[datetime] = None) -> Di
     from tools import zernio_lock
     now = now or _now()
     db = get_db()
-    if rules.RULES_RELEASE_ON is not True or li.road not in rules.ROADS:
+    if not rules.rules_on() or li.road not in rules.ROADS:
         raise GateRefused("this item isn't released by rules")
     if li.state in CLOSED_STATES:
         raise GateRefused("this item is already closed")
@@ -536,6 +536,10 @@ def release_by_rules(li: store.LoadedItem, now: Optional[datetime] = None) -> Di
     passed = next(iter(db.rule_passes_for(li.fingerprint)), None)
     if passed is not None and passed.get("item_id") != li.item_id:
         return _drop(li, ["it's a copy of an item already cleared"])
+    if passed is not None and not rules.pass_counts(passed):
+        # L3: a pass is one row per item, so an item passed under retired rules can't
+        # pass again. It goes; the engine writes new posts next run.
+        return _drop(li, ["it passed under rules that have since been tightened"])
     post, post_id = None, ""
     claim = db.post_claim(li.fingerprint) if li.road == "zernio" else None
     if claim is not None:
@@ -633,6 +637,12 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
     items are all approved, expire DM drafts after 24 hours, and push Michael when a
     DM draft waits. Every count is reported; a listing failure is a failure."""
     now = now or _now()
+    if rules.RULES_RELEASE_ON is True and not rules.rules_on():
+        # L2: the stop switch is set. Nothing moves; the checker pulls scheduled posts back.
+        logger.warning("[social-gate] stopped: SOCIAL_GATE_STOP is set; nothing released")
+        _brief("Social posting is stopped (SOCIAL_GATE_STOP is set)", f"gate:stopped:{now.date()}",
+               "Nothing is released and scheduled posts are pulled back until it is cleared.")
+        return {"ok": True, "stopped": True}
     out: Dict[str, Any] = {"ok": True, "iris_passed": 0, "submitted": 0, "released": 0,
                            "expired": 0, "dropped": 0,
                            "left_for_next_tick": 0, "errors": []}
