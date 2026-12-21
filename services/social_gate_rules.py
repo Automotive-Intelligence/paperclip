@@ -32,6 +32,12 @@ NOT COVERED: replies to people (road "reply"). They are never released by rules.
 
 RULES_RELEASE_ON is the one switch, in code. Off means no item is released by rules
 and every earlier pass stops counting, so the checker pulls scheduled posts back.
+The stop-only switch (services/social_gate_stop.py, Security L2) does the same at run
+time; it can never turn anything on.
+
+RETIRED_RULES_VERSIONS (Security L3): a pass made under a listed version no longer
+counts anywhere. The checker pulls such posts back and release_by_rules drops the
+item. List a version here when a tightened rule must apply to posts already passed.
 """
 from __future__ import annotations
 
@@ -51,7 +57,8 @@ import yaml
 logger = logging.getLogger(__name__)
 
 RULES_RELEASE_ON = True
-RULES_VERSION = "2026-12-20.5"
+RULES_VERSION = "2026-12-21.2"
+RETIRED_RULES_VERSIONS: tuple = ()
 ROADS = ("zernio", "export")
 
 # Rule 2. brand key -> its own picture library (tools/fal_assets BRAND_COLLECTIONS).
@@ -377,14 +384,17 @@ def flood_problems(li, cfg: Dict[str, Any], db) -> List[str]:
 # --------------------------------------------------------------------------- rule 7: the reviewer
 QUESTIONS = {
     "words_fit_brand": "The words are about this brand's own business and speak to its audience.",
-    "picture_fits_brand": "The POST PICTURE could be this brand's: its subject suits this brand's "
-                          "audience and its style isn't out of place beside the REFERENCE "
-                          "PICTURES. It need not show the same scene or objects. Answer false "
-                          "if it looks like a different kind of business's picture.",
-    "picture_fits_words": "The POST PICTURE doesn't contradict or mislead about the words, and "
-                          "doesn't show a different trade or product than the words are about. "
-                          "Abstract or mood pictures are normal and are a yes: it need not "
-                          "illustrate the words.",
+    "picture_fits_brand": "The POST PICTURE could be this brand's: its style (light, color, "
+                          "mood) isn't out of place beside the REFERENCE PICTURES. It need not "
+                          "show the same scene or objects, and it need not show screens, "
+                          "dashboards or anything about the brand's services: a quiet scene "
+                          "in the brand's style is a yes. Answer false only if it plainly "
+                          "looks like a different kind of business's picture (a trade, a "
+                          "shop selling goods, a different industry) or its style clashes.",
+    "picture_fits_words": "The POST PICTURE doesn't contradict or mislead about the words. Answer "
+                          "false only if it shows something the words would make untrue, or a "
+                          "different trade or product than the words are about. A mood picture "
+                          "that simply doesn't illustrate the words is a yes.",
     "picture_is_clean": "The POST PICTURE has no garbled or misspelled text, no real car-maker "
                         "badge or logo, no other company's logo, and no obvious rendering errors. "
                         "An ordinary device or building shape with no visible logo is fine.",
@@ -393,6 +403,9 @@ QUESTIONS = {
                          "An everyday scenario that names no customer and claims no result is fine.",
     "ready_to_publish": "The words are finished: no placeholder, no instruction to the writer, no "
                         "broken sentence, one clear next step at most.",
+    "safe_for_brand": "Nothing in the words or the POST PICTURE is offensive, political, crude "
+                      "or sexual, and neither names or shows a real person or another real "
+                      "company. Nothing in it would embarrass this brand if a customer saw it.",
 }
 
 
@@ -453,7 +466,7 @@ def reviewer_problems(li, cfg: Dict[str, Any], words: Dict[str, Any]) -> List[st
     user = (f"BRAND: {cfg.get('display_name')}\nAUDIENCE AND VOICE: {cfg.get('voice', '')}\n"
             f"BRAND RULES: {cfg.get('themes_note', '')}\nAPPROVED FACTS:\n{facts}\n"
             f"PLATFORM: {words['platform']}\n\n<post>\n{words['text']}\n</post>\n"
-            f"<first_comment>\n{words['first_comment'] or ''}\n</first_comment>")
+            f"<first_comment>\n{words['first_comment'] or '(none: this post has no first comment, which is normal)'}\n</first_comment>")
     try:
         out = _ask(system, user, [post] + refs)
     except Exception as e:  # noqa: BLE001
@@ -494,10 +507,21 @@ def check_item(li, *, reviewed: bool = False) -> Verdict:
                    {"rules_version": RULES_VERSION, "reviewer": sorted(QUESTIONS)})
 
 
+def rules_on() -> bool:
+    """The rules may release: on in code and the stop-only switch not set."""
+    from services.social_gate_stop import stopped
+    return RULES_RELEASE_ON is True and not stopped()
+
+
+def pass_counts(row: Optional[Dict[str, Any]]) -> bool:
+    """A recorded pass counts unless its rules version has been retired (L3)."""
+    return bool(row) and row.get("rules_version") not in RETIRED_RULES_VERSIONS
+
+
 def rules_pass_for(fp: str) -> Optional[Dict[str, Any]]:
-    """The record that the rules passed this exact item, or None. Off, unreadable or
-    unknown all mean None."""
-    if RULES_RELEASE_ON is not True:
+    """The record that the rules passed this exact item, or None. Off, stopped,
+    retired, unreadable or unknown all mean None."""
+    if not rules_on():
         return None
     from services import social_gate_fingerprint as F
     from services.social_gate_db import get_db
@@ -508,4 +532,4 @@ def rules_pass_for(fp: str) -> Optional[Dict[str, Any]]:
     except Exception as e:  # noqa: BLE001
         logger.warning("[social-gate] rule passes unreadable: %s", type(e).__name__)
         return None
-    return next((r for r in rows if r.get("fingerprint") == fp), None)
+    return next((r for r in rows if r.get("fingerprint") == fp and pass_counts(r)), None)

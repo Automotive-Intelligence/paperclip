@@ -134,6 +134,13 @@ def _upload_media(png: bytes, name: str) -> str:
     return upload_media_to_zernio(png, name, "image/png")
 
 
+# Added to every social picture request, whatever the writer asked for: the Dec 20 batch
+# lost 9 of 10 pictures to garbled text and car shapes (see studio_social_generate).
+PICTURE_SUFFIX = (" No text, letters or numbers anywhere in the picture. No screens or "
+                  "displays, no signs, documents, calendars or calculators. No vehicles. "
+                  "No faces, hands, logos or badges.")
+
+
 def _hero_image(image_prompt: str, business_key: str) -> Optional[bytes]:
     """One on-brand hero via fal, STEERED by the brand's approved references so
     yield stays on-palette and OEM/off-brand renders stop getting gate-dropped
@@ -151,7 +158,8 @@ def _hero_image(image_prompt: str, business_key: str) -> Optional[bytes]:
     from services.blog_image import blog_image
     from tools.fal_assets import references_for
     refs = references_for(business_key)  # List[str]; empty if the brand has no collection
-    res = blog_image(image_prompt, business_key=business_key, aspect_ratio="16:9",
+    res = blog_image(image_prompt.rstrip() + PICTURE_SUFFIX, business_key=business_key,
+                     aspect_ratio="16:9",
                      pro=False, reference_image_urls=refs or None)
     if not res.get("ok") or not res.get("urls"):
         return None

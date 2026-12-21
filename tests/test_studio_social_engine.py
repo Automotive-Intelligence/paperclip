@@ -157,3 +157,30 @@ def test_upcoming_monday_is_a_future_monday():
     assert got == "2026-07-27"
     d = datetime.fromisoformat(got)
     assert d.weekday() == 0
+
+
+# --------------------------------------------------------------------------- pictures (Dec 21)
+def test_every_social_picture_request_carries_the_picture_rules(monkeypatch):
+    from services import blog_image as BI
+    from services import studio_social_engine as E
+    from tools import fal_assets
+    seen = {}
+
+    def fake_blog_image(prompt, **kw):
+        seen["prompt"] = prompt
+        return {"ok": False, "urls": []}
+    monkeypatch.setattr(BI, "blog_image", fake_blog_image)
+    monkeypatch.setattr(fal_assets, "references_for", lambda key: [])
+    assert E._hero_image("Hands on a desk, morning light.  ", "autointelligence") is None
+    assert seen["prompt"] == "Hands on a desk, morning light." + E.PICTURE_SUFFIX
+    for word in ("text", "screens", "vehicles", "faces", "hands"):
+        assert word in E.PICTURE_SUFFIX.lower()
+
+
+def test_the_writer_gets_the_picture_rules_and_its_shape_still_formats():
+    from services import studio_social_generate as SG
+    cfg = {"display_name": "Brand 100%", "voice": "plain", "themes_note": "x", "business_key": "b"}
+    prompt = SG._system_prompt(cfg, ["linkedin", "x"])
+    assert SG.PICTURE_RULES in prompt
+    assert '"linkedin": "..."' in prompt and '"x": "..."' in prompt and "%s" not in prompt
+    assert "No vehicles" in SG.PICTURE_RULES and "screens" in SG.PICTURE_RULES
