@@ -56,7 +56,7 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
-RULES_RELEASE_ON = True
+RULES_RELEASE_ON = False
 RULES_VERSION = "2026-12-21.2"
 RETIRED_RULES_VERSIONS: tuple = ()
 ROADS = ("zernio", "export")
