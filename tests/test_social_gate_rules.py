@@ -957,6 +957,80 @@ def test_the_stop_switch_is_the_only_setting_and_it_only_stops():
     assert "return RULES_RELEASE_ON is True and not stopped()" in rules_src
 
 
+@pytest.fixture
+def checker_briefs(monkeypatch):
+    """Every Brief line the checker files, as (title, fingerprint)."""
+    lines = []
+    monkeypatch.setattr("services.brief_items.add", lambda kind, title, **kw: lines.append(
+        (title, kw.get("fingerprint"))) or True)
+    return lines
+
+
+def _live_post_without_proof(world, pid="live-x"):
+    world.z.posts[pid] = {"_id": pid, "status": "published", "content": "Went out elsewhere.",
+                          "platforms": [{"platform": "linkedin", "accountId": {"_id": "acct1"}}],
+                          "scheduledFor": "2027-01-04T14:00:00Z", "mediaItems": []}
+    return pid
+
+
+def test_while_stopped_a_live_post_the_rules_passed_gets_no_line_of_its_own(
+        world, monkeypatch, checker_briefs):
+    """Security N3: one "stopped" line a day, not one alarm per post the rules released."""
+    live = post()
+    R.run_gate_tick(H.NOW)
+    assert state(live) == "released"
+    live_id = next(iter(world.z.posts))
+    world.z.posts[live_id]["status"] = "published"
+    world.z.posts[live_id]["publishedAt"] = H.later(minutes=1).isoformat()
+    sched = post("automotive-p2-linkedin", "Other words.", image=png("red"),
+                 scheduledFor="2027-01-07T09:00:00")
+    R.run_gate_tick(H.later(minutes=5))
+    assert state(sched) == "released"
+    sched_id = next(p for p in world.z.posts if p != live_id)
+    assert world.z.posts[sched_id]["status"] == "scheduled"
+    monkeypatch.setenv("SOCIAL_GATE_STOP", "1")
+    out = C.run_checker(H.later(minutes=10))
+    assert out["stopped"] is True
+    assert world.z.posts[sched_id]["status"] == "draft"          # still pulled back
+    assert [p["post_id"] for p in out["pulled_back"]] == [sched_id]
+    assert out["live_unproven"] == [live_id]                      # still counted
+    assert not any("LIVE post" in t for t, _ in checker_briefs)
+    stopped = [(t, f) for t, f in checker_briefs if f.startswith("gate:stopped:")]
+    assert stopped == [("Social posting is stopped (SOCIAL_GATE_STOP is set)",
+                        "gate:stopped:2027-01-04")]
+    C.run_checker(H.later(minutes=25))                           # same day: same fingerprint
+    assert {f for t, f in checker_briefs if "stopped" in t} == {"gate:stopped:2027-01-04"}
+
+
+def test_while_stopped_a_live_post_nobody_passed_is_still_reported(
+        world, monkeypatch, checker_briefs):
+    pid = _live_post_without_proof(world)
+    monkeypatch.setenv("SOCIAL_GATE_STOP", "1")
+    out = C.run_checker(H.NOW)
+    assert out["live_unproven"] == [pid]
+    assert (f"gate:r8:live:{pid}" in {f for _, f in checker_briefs})
+
+
+def test_not_stopped_a_live_unproven_post_gets_its_own_line_as_before(
+        world, monkeypatch, checker_briefs):
+    pid = _live_post_without_proof(world)
+    monkeypatch.setenv("SOCIAL_GATE_STOP", "")
+    out = C.run_checker(H.NOW)
+    assert "stopped" not in out and out["live_unproven"] == [pid]
+    assert [f for _, f in checker_briefs] == [f"gate:r8:live:{pid}"]
+
+
+def test_the_tick_and_the_checker_file_the_same_stopped_line(world, monkeypatch):
+    from services import social_gate_stop as S
+    seen = []
+    monkeypatch.setattr(R, "_brief", lambda title, key, detail="": seen.append((title, key)))
+    monkeypatch.setattr(C, "_brief", lambda title, key, detail="": seen.append((title, key)))
+    monkeypatch.setenv("SOCIAL_GATE_STOP", "1")
+    R.run_gate_tick(H.NOW)
+    C.run_checker(H.NOW)
+    assert seen[0] == seen[1] == (S.BRIEF_TITLE, "gate:stopped:2027-01-04")
+
+
 def test_a_pass_under_retired_rules_stops_counting_and_the_item_is_dropped(world, monkeypatch):
     path = post()
     R.run_gate_tick(H.NOW)

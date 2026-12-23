@@ -16,6 +16,15 @@ import os
 
 STOP_VAR = "SOCIAL_GATE_STOP"
 
+# The one CEO Brief line a day while the switch is set. The gate tick and the R8
+# checker both file it under the same fingerprint, so the Brief shows it once a day.
+BRIEF_TITLE = "Social posting is stopped (SOCIAL_GATE_STOP is set)"
+BRIEF_DETAIL = "Nothing is released and scheduled posts are pulled back until it is cleared."
+
+
+def brief_fingerprint(day) -> str:
+    return f"gate:stopped:{day}"
+
 
 def stopped() -> bool:
     """True when the stop switch is set to any non-empty value ("0" and "false" too)."""
