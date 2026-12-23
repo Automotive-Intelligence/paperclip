@@ -57,11 +57,12 @@ import yaml
 logger = logging.getLogger(__name__)
 
 RULES_RELEASE_ON = False
-RULES_VERSION = "2026-12-21.2"
+RULES_VERSION = "2026-12-22.1"
 RETIRED_RULES_VERSIONS: tuple = ()
 ROADS = ("zernio", "export")
 
-# Rule 2. brand key -> its own picture library (tools/fal_assets BRAND_COLLECTIONS).
+# Rule 2. brand key -> its own picture library (the business_key of its pinned
+# reference_pictures in config/studio_social_brands.yaml).
 # A brand not listed has no library of its own and can't post. Agent Driveway is
 # left out on purpose: its look is the hand-drawn sketch series, and the engine can
 # only draw from Automotive Intelligence's library.
@@ -397,7 +398,12 @@ QUESTIONS = {
                           "that simply doesn't illustrate the words is a yes.",
     "picture_is_clean": "The POST PICTURE has no garbled or misspelled text, no real car-maker "
                         "badge or logo, no other company's logo, and no obvious rendering errors. "
-                        "An ordinary device or building shape with no visible logo is fine.",
+                        "It shows no vehicle in any form: no photo, drawing, wireframe, outline, "
+                        "silhouette, icon or hologram of a car, truck or other vehicle, on a "
+                        "screen or not. It shows no lit screen or display with content on it "
+                        "(charts, drawings, text, icons, a user interface, a hologram). A blank, "
+                        "dark or switched-off screen is fine, and so is an ordinary device or "
+                        "building shape with no visible logo.",
     "no_unproven_claim": "The words state no statistic, result, customer story or promise that a "
                          "reader would take as a proven fact, unless it is on the APPROVED FACTS list. "
                          "An everyday scenario that names no customer and claims no result is fine.",
@@ -424,7 +430,8 @@ def _png(raw: bytes) -> bytes:
 
 
 def _reference_pictures(library: str) -> List[bytes]:
-    """Seam: up to 3 of the brand's approved pictures."""
+    """Seam: up to 3 of the brand's PINNED reference pictures (config
+    reference_pictures). None pinned = [], and the reviewer fails closed."""
     import requests
     from tools.fal_assets import references_for
     out = []

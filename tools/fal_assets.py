@@ -4,7 +4,8 @@ tools/fal_assets.py — fal Assets integration for THE STUDIO.
 fal Assets (https://fal.ai/assets) is a searchable, reusable library of generations.
 This gives the Studio a compounding, on-brand asset memory:
   * per-brand "approved references" collections (Iris-gated winners),
-  * pass those back as reference_image_urls for first-pass on-brand yield,
+  * the reference_image_urls the engine sends come from a PINNED list per brand in
+    config/studio_social_brands.yaml (references_for), never the newest in a collection,
   * semantic search to reuse instead of regenerate.
 
 API: GET /v1/assets (browse + semantic search), POST /v1/assets/uploads (ingest a
@@ -110,16 +111,6 @@ def search_assets(q: Optional[str] = None, *, search_image_url: Optional[str] = 
     return r.json().get("assets", [])[:limit]
 
 
-def brand_reference_urls(collection_name: str, limit: int = 4) -> List[str]:
-    """Top reference image URLs from a brand's approved collection, for reference_image_urls."""
-    try:
-        col = get_or_create_collection(collection_name)
-        cid = col.get("id") or col.get("_id")
-        return [a["url"] for a in search_assets(collection_id=cid, limit=limit) if a.get("url")]
-    except Exception:
-        return []
-
-
 # ── Studio integration helpers ───────────────────────────────────────────────
 def ingest_winner(gen_result: Dict[str, Any], collection_name: str, *,
                   prompt: str = "", favorite: bool = True) -> Optional[str]:
@@ -143,10 +134,24 @@ BRAND_COLLECTIONS = {
 }
 
 
+_BRANDS_YAML = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "config", "studio_social_brands.yaml")
+
+
+def pinned_references() -> Dict[str, List[str]]:
+    """business_key -> the reference picture URLs pinned in config/studio_social_brands.yaml."""
+    import yaml
+    with open(_BRANDS_YAML, "r", encoding="utf-8") as fh:
+        pins = (yaml.safe_load(fh) or {}).get("reference_pictures") or {}
+    return {str(k).lower(): [str(u) for u in (v or []) if u] for k, v in pins.items()}
+
+
 def references_for(business_key: str, limit: int = 4) -> List[str]:
-    """Reference image URLs from a brand's approved collection (pass as reference_image_urls)."""
-    name = BRAND_COLLECTIONS.get((business_key or "").lower())
-    return brand_reference_urls(name, limit) if name else []
+    """The brand's PINNED reference picture URLs (pass as reference_image_urls).
+
+    Pinned only, never "the newest in the fal collection": the newest ones on Dec 22
+    carried an Apple logo and a laptop reading "Digital Mashboard". No pins = []."""
+    return pinned_references().get((business_key or "").lower(), [])[:limit]
 
 
 def ingest_for(business_key: str, gen_result: Dict[str, Any], *,

@@ -139,6 +139,10 @@ def _upload_media(png: bytes, name: str) -> str:
 PICTURE_SUFFIX = (" No text, letters or numbers anywhere in the picture. No screens or "
                   "displays, no signs, documents, calendars or calculators. No vehicles. "
                   "No faces, hands, logos or badges.")
+# Added only when reference pictures go with the request. With one pinned picture the
+# edit model copied its layout and objects (Dec 22: AvI p2/p4, WD p1/p2 were the pin).
+REFERENCE_SUFFIX = (" Take only the colour, light and mood from the reference picture, "
+                    "never its layout or objects.")
 
 
 def _hero_image(image_prompt: str, business_key: str) -> Optional[bytes]:
@@ -157,8 +161,9 @@ def _hero_image(image_prompt: str, business_key: str) -> Optional[bytes]:
     unchanged, so a weak Flash render is still caught and re-rolled."""
     from services.blog_image import blog_image
     from tools.fal_assets import references_for
-    refs = references_for(business_key)  # List[str]; empty if the brand has no collection
-    res = blog_image(image_prompt.rstrip() + PICTURE_SUFFIX, business_key=business_key,
+    refs = references_for(business_key)  # List[str]; the brand's pinned pictures, [] if none
+    prompt = image_prompt.rstrip() + PICTURE_SUFFIX + (REFERENCE_SUFFIX if refs else "")
+    res = blog_image(prompt, business_key=business_key,
                      aspect_ratio="16:9",
                      pro=False, reference_image_urls=refs or None)
     if not res.get("ok") or not res.get("urls"):
