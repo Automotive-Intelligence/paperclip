@@ -879,6 +879,13 @@ def _email_alert_direct(anomalies: List[Anomaly]) -> bool:
         return False
 
 
+# One runbook for both social_gate_checker heartbeat fingerprints (stale, missing).
+_GATE_CHECKER_RUNBOOK = (
+    "The Studio Social gate checker (every 15 min) stopped completing runs: the "
+    "paperclip scheduler or the checker job is dead, so scheduled posts are not "
+    "being checked. Check the latest paperclip deploy and the [gate-checker] lines "
+    "in the Railway logs. No auto-fix: a human looks.")
+
 # Solutions attached to every alert: fingerprint-prefix -> concrete remediation.
 # First match wins (order matters for overlapping prefixes). The point is that an
 # alert lands as problem + proposed fix, not a raw symptom Michael has to triage.
@@ -886,6 +893,8 @@ _RUNBOOKS: Tuple[Tuple[str, str], ...] = (
     ("alert-rail-stale", "Open the Actions tab in salesdroid/avo-telemetry: re-enable "
      "the workflow if GitHub auto-disabled it (60-day inactivity rule), else read the "
      "failed run log. Until it is green, anomaly delivery is down."),
+    ("service-heartbeat-stale-social_gate_checker", _GATE_CHECKER_RUNBOOK),
+    ("service-heartbeat-missing-social_gate_checker", _GATE_CHECKER_RUNBOOK),
     ("service-heartbeat-", "That scheduled job stopped completing runs. For "
      "sonar_inbox: check ZERNIO_API_KEY and Railway logs, then POST "
      "/admin/run-sonar-inbox to reproduce. If MANY heartbeats/monitors are stale at "
