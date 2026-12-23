@@ -13,6 +13,11 @@ Studio Social approval gate, step 2, section 6 (A4, G5, S3, S2-D).
     that can't be read is a failure. Each finding is one CEO Brief line; no new
     email is sent.
   * A run that checks nothing is a failure, never "0 problems".
+  * While the stop switch is set (services/social_gate_stop.py), every rules pass
+    stops counting, so posts the rules released look unproven. Scheduled ones are
+    still pulled back. A live one the rules passed gets no line of its own: the one
+    "stopped" line a day covers it. A live post with no rules pass and no approval
+    is still reported on its own (Security N3).
   * Pulling back to draft is the checker's ONLY write: its own allow-list entry in
     tools/zernio_lock.py (PUT /posts/{id} with exactly {"isDraft": true}), status
     only, reachable only from pull_back_to_draft() below (S2-D). Never a delete.
@@ -90,6 +95,19 @@ def _proofs_readable() -> bool:
         return False
 
 
+def _passed_before_stop(post: Dict[str, Any], profile_id: str) -> bool:
+    """While the stop is set: did the rules pass this exact post (a pass that is not
+    retired)? Used only to keep its Brief line quiet, never as a proof."""
+    from services import social_gate_rules as rules
+    from services.social_gate_db import get_db
+    try:
+        fp = post_fingerprint(post, profile_id)
+        rows = get_db().rule_passes_for(fp)
+    except Exception:  # noqa: BLE001 - unreadable means no: the post is reported
+        return False
+    return any(r.get("fingerprint") == fp and rules.pass_counts(r) for r in rows)
+
+
 def pull_back_to_draft(post: Dict[str, Any]) -> Dict[str, Any]:
     """S2-D: the checker's only write. Status only; confirmed by reading it back."""
     from tools import zernio_lock
@@ -110,11 +128,17 @@ def _brief(title: str, fingerprint: str, detail: str = "") -> None:
 
 
 def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
+    from services import social_gate_stop as stop
     from tools import zernio_lock
     now = now or _now()
     out: Dict[str, Any] = {"ok": True, "profiles_read": 0, "posts_checked": 0,
                            "pulled_back": [], "live_unproven": [], "failures": [],
                            "incomplete": []}
+    is_stopped = stop.stopped()
+    if is_stopped:
+        out["stopped"] = True
+        # The same line and fingerprint as the gate tick's: one line a day in all.
+        _brief(stop.BRIEF_TITLE, stop.brief_fingerprint(now.date()), stop.BRIEF_DETAIL)
     try:
         profiles = zernio_lock.list_profiles()
     except Exception as e:  # noqa: BLE001
@@ -185,6 +209,8 @@ def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
             if not readable or is_proven(post, pid):
                 continue
             out["live_unproven"].append(str(post.get("_id") or ""))
+            if is_stopped and _passed_before_stop(post, pid):
+                continue                          # the "stopped" line covers it
             _brief("Approval checker: a LIVE post has no verified approval (reported, not "
                    "deleted)", f"gate:r8:live:{post.get('_id')}", f"profile {pid}")
     if out["profiles_read"] == 0:

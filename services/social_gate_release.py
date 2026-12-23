@@ -640,8 +640,8 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
     if rules.RULES_RELEASE_ON is True and not rules.rules_on():
         # L2: the stop switch is set. Nothing moves; the checker pulls scheduled posts back.
         logger.warning("[social-gate] stopped: SOCIAL_GATE_STOP is set; nothing released")
-        _brief("Social posting is stopped (SOCIAL_GATE_STOP is set)", f"gate:stopped:{now.date()}",
-               "Nothing is released and scheduled posts are pulled back until it is cleared.")
+        from services import social_gate_stop as stop
+        _brief(stop.BRIEF_TITLE, stop.brief_fingerprint(now.date()), stop.BRIEF_DETAIL)
         return {"ok": True, "stopped": True}
     out: Dict[str, Any] = {"ok": True, "iris_passed": 0, "submitted": 0, "released": 0,
                            "expired": 0, "dropped": 0,
