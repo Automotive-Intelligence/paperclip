@@ -76,3 +76,13 @@ def test_conversion_gate_flags_residual_unwired_cta():
         out = GT.conversion_review(posts, cfg)
     assert out["unwired_cta"] == ["p1:ig"]
     assert any("unwired CTA" in n for n in out["notes"])
+
+
+def test_the_scrutineer_is_told_the_date():
+    from datetime import datetime, timezone
+    posts = [{"key": "p1", "platforms": {"x": "a", "linkedin": "b"}}]
+    with mock.patch.object(GT, "llm_json", return_value={"posts": {}}) as llm:
+        GT.scrutineer_review(posts, {**CFG, "voice": "100% plain"},
+                             now=datetime(2026, 12, 22, 18, 0, tzinfo=timezone.utc))
+    system = llm.call_args[0][0]
+    assert "Today is Tuesday, December 22, 2026." in system and "100% plain" in system

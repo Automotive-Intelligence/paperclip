@@ -390,7 +390,8 @@ def release_pack(brand: str, week: str, pack: str, *, now: Optional[datetime] = 
             p = next(iter(db.rule_passes_for(li.fingerprint)), None)     # a fault raises
             if p is None:
                 continue                            # signed by Michael on the approval page
-            v = rules.check_item(li, reviewed=p.get("rules_version") == rules.RULES_VERSION)
+            v = rules.check_item(li, reviewed=p.get("rules_version") == rules.RULES_VERSION,
+                                 now=now)
             if v.ok is not True:
                 store.set_state(li, "returned", note="rules: " + "; ".join(v.reasons))
                 li.packet["state"] = "returned"
@@ -570,7 +571,7 @@ def release_by_rules(li: store.LoadedItem, now: Optional[datetime] = None) -> Di
     if _too_late(li, now):
         return _drop(li, ["its time passed before the checks cleared it"])
     verdict = rules.check_item(li, reviewed=bool(passed) and
-                               passed.get("rules_version") == rules.RULES_VERSION)
+                               passed.get("rules_version") == rules.RULES_VERSION, now=now)
     if verdict.ok is not True:
         return _drop(li, verdict.reasons)
     if passed is None:

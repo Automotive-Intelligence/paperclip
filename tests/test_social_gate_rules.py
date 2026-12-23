@@ -980,3 +980,19 @@ def test_the_reviewer_asks_about_brand_safety(world):
     path = post()
     R.run_gate_tick(H.NOW)
     assert state(path) == "returned" and world.z.writes() == []
+
+
+def test_the_reviewer_is_told_todays_date_from_the_release_clock(world):
+    """Dec 22, 2026: a post about planning for 2027 was refused as a wrong year."""
+    path = post()
+    R.run_gate_tick(H.NOW)                                  # Mon Jan 4, 2027, 9 AM CT
+    assert state(path) == "released"
+    system = world.reviewer.asked[0][0]
+    assert "Today is Monday, January 4, 2027." in system
+    assert "next year" in system and "never a reason to refuse" in system
+
+
+def test_today_is_the_chicago_date():
+    from datetime import datetime, timezone
+    late = datetime(2026, 12, 23, 3, 30, tzinfo=timezone.utc)    # 9:30 PM CT, Dec 22
+    assert G.today_line(late) == "Today is Tuesday, December 22, 2026."

@@ -10,7 +10,8 @@ review the result independently.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+from datetime import datetime
+from typing import Any, Dict, List, Optional
 
 from services.studio_social_llm import LLMError, llm_json
 
@@ -41,7 +42,21 @@ PICTURE_RULES = (
 )
 
 
-def _system_prompt(brand_cfg: Dict[str, Any], platforms: List[str]) -> str:
+# Dec 22 test round: the release reviewer refused AvI posts that ended with two
+# different next steps ("ask the vendor X" and then "ask for Y"). The reviewer's
+# "one clear next step" judgment stays; the writer is told the rule plainly.
+ONE_CTA_RULE = (
+    "- EXACTLY ONE call to action per post: one link or one ask, said once, at the end. "
+    "Never a second, different next step anywhere in the post (not 'check X' and then "
+    "'ask for Y', not 'book a call' and then 'download the guide'). Advice in the body "
+    "is said as what the reader will notice or learn, not as another thing to go do. "
+    "If the brand posts its call to action as a first comment, that comment is the one "
+    "ask: the body adds no other ask.\n")
+
+
+def _system_prompt(brand_cfg: Dict[str, Any], platforms: List[str],
+                   now: Optional[datetime] = None) -> str:
+    from services.social_gate_rules import today_line
     plats = ", ".join(platforms)
     compliance = ""
     if brand_cfg.get("business_key") == "aiphoneguy":
@@ -58,6 +73,7 @@ def _system_prompt(brand_cfg: Dict[str, Any], platforms: List[str]) -> str:
             "with the single line 'Link in the first comment.' ")
     return (
         "You are THE STUDIO writing ONE brand's batch of social posts for next week. "
+        f"{today_line(now)} "
         f"Brand: {brand_cfg['display_name']}. Voice: {brand_cfg.get('voice','')}. "
         f"Editorial focus: {brand_cfg.get('themes_note','')}. "
         f"{compliance}"
@@ -68,7 +84,8 @@ def _system_prompt(brand_cfg: Dict[str, Any], platforms: List[str]) -> str:
         "- NO claim stated as fact about what most stores or businesses do, what something "
         "costs, or what result it brings. Put it as a question the reader can check "
         "themselves, or as one everyday scenario that names no one.\n"
-        "- One clear CTA per post, matched to the funnel stage; lead with the stake, not a self-intro.\n"
+        + ONE_CTA_RULE +
+        "- Match the CTA to the funnel stage; lead with the stake, not a self-intro.\n"
         "- No Agent-Empire jargon (no '22 agents', '5 rivers', '3 live CRMs'); translate to the buyer's value.\n"
         "- Platform-native length: X <= 280 chars INCLUDING any link; LinkedIn 1-3 short paragraphs; "
         "Facebook conversational; Instagram caption with a hook first line.\n\n"
@@ -87,7 +104,8 @@ def _system_prompt(brand_cfg: Dict[str, Any], platforms: List[str]) -> str:
     )
 
 
-def generate_posts(brand_cfg: Dict[str, Any], week_label: str, count: int) -> List[Dict[str, Any]]:
+def generate_posts(brand_cfg: Dict[str, Any], week_label: str, count: int,
+                   now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     """Return a list of post dicts for the brand. Raises GenerationError on a
     malformed result (missing platform copy, no image prompt, etc.)."""
     platforms = list(brand_cfg.get("platforms") or [])
@@ -97,7 +115,7 @@ def generate_posts(brand_cfg: Dict[str, Any], week_label: str, count: int) -> Li
             f"Each post targets these platforms: {', '.join(platforms)}. "
             "Vary the angle across the posts. Return only the JSON object.")
     try:
-        obj = llm_json(_system_prompt(brand_cfg, platforms), user)
+        obj = llm_json(_system_prompt(brand_cfg, platforms, now), user)
     except LLMError as e:
         raise GenerationError(f"LLM failed: {e}")
 

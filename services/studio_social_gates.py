@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List
+from datetime import datetime
+from typing import Any, Dict, List, Optional
 
 from services.studio_social_llm import LLMError, llm_json
 
@@ -100,7 +101,9 @@ def _review_copy(posts: List[Dict[str, Any]], system: str, label: str) -> Dict[s
     return {"posts": posts, "notes": list(out.get("notes") or [])}
 
 
-def scrutineer_review(posts: List[Dict[str, Any]], brand_cfg: Dict[str, Any]) -> Dict[str, Any]:
+def scrutineer_review(posts: List[Dict[str, Any]], brand_cfg: Dict[str, Any],
+                      now: Optional[datetime] = None) -> Dict[str, Any]:
+    from services.social_gate_rules import today_line
     system = (
         "You are the SCRUTINEER, an independent adversarial copy editor for %s. "
         "For each post check: a real hook, the operator test (would a busy owner care), "
@@ -108,7 +111,7 @@ def scrutineer_review(posts: List[Dict[str, Any]], brand_cfg: Dict[str, Any]) ->
         "compliance (no income/earnings/outcome guarantees), and craft. NO em-dashes. "
         "Rewrite only what fails; keep the brand voice: %s."
         % (brand_cfg.get("display_name", ""), brand_cfg.get("voice", ""))
-    )
+    ) + f" {today_line(now)} Naming this year or next year is normal; never change a year."
     return _review_copy(posts, system, "scrutineer")
 
 
