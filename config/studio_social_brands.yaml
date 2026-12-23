@@ -155,3 +155,24 @@ brands:
   # book'd is intentionally NOT enabled here:
   #  - book'd: always Ryan's sign-off; tools/social_load raises NoRailError for it,
   #    so it is structurally held even if produced. Stage-and-flag only.
+
+# REFERENCE PICTURES (Dec 22, 2026), keyed by business_key. These are the ONLY
+# pictures the engine sends to fal as style references (tools/fal_assets.references_for)
+# and the ONLY pictures the release reviewer is shown as the brand's approved look
+# (services/social_gate_rules._reference_pictures). Nothing reads "the newest pictures
+# in the fal collection" any more: on Dec 22 the newest 4 included an Apple logo, a
+# laptop reading "Digital Mashboard", hands, screens and a pickup truck.
+# A brand with no list here (or an empty one) gets no references: the engine draws
+# from the prompt and picture_look alone, and the reviewer refuses the brand's posts
+# (fail closed: it has nothing to compare against).
+# A pin must have no text, logos, badges, vehicles, faces or hands, and should have
+# no screens, and must match the brand's picture_look. Look at it before adding it.
+reference_pictures:
+  autointelligence:
+    # avi_p1: empty office row at dusk, amber light through blinds, monitors off,
+    # desk phone with a blank display. sha256 96fc227b787a46f4...
+    - "https://v3b.fal.media/files/b/0aa1e76c/_vPhWky-zf60SEPmGR5hX_avi_p1.png"
+  worshipdigital:
+    # wd_p2: bright wooden desk by daylight, cream desk phone with a blank display,
+    # green notebook and pen, coffee mug, blank cards, plants. sha256 04359ff9464f1960...
+    - "https://v3b.fal.media/files/b/0aa1e766/OeMqY_bpfIJH_rkF-t-UD_wd_p2.png"

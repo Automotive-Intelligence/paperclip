@@ -157,7 +157,7 @@ def _hero_image(image_prompt: str, business_key: str) -> Optional[bytes]:
     unchanged, so a weak Flash render is still caught and re-rolled."""
     from services.blog_image import blog_image
     from tools.fal_assets import references_for
-    refs = references_for(business_key)  # List[str]; empty if the brand has no collection
+    refs = references_for(business_key)  # List[str]; the brand's pinned pictures, [] if none
     res = blog_image(image_prompt.rstrip() + PICTURE_SUFFIX, business_key=business_key,
                      aspect_ratio="16:9",
                      pro=False, reference_image_urls=refs or None)

@@ -61,7 +61,8 @@ RULES_VERSION = "2026-12-21.2"
 RETIRED_RULES_VERSIONS: tuple = ()
 ROADS = ("zernio", "export")
 
-# Rule 2. brand key -> its own picture library (tools/fal_assets BRAND_COLLECTIONS).
+# Rule 2. brand key -> its own picture library (the business_key of its pinned
+# reference_pictures in config/studio_social_brands.yaml).
 # A brand not listed has no library of its own and can't post. Agent Driveway is
 # left out on purpose: its look is the hand-drawn sketch series, and the engine can
 # only draw from Automotive Intelligence's library.
@@ -424,7 +425,8 @@ def _png(raw: bytes) -> bytes:
 
 
 def _reference_pictures(library: str) -> List[bytes]:
-    """Seam: up to 3 of the brand's approved pictures."""
+    """Seam: up to 3 of the brand's PINNED reference pictures (config
+    reference_pictures). None pinned = [], and the reviewer fails closed."""
     import requests
     from tools.fal_assets import references_for
     out = []
