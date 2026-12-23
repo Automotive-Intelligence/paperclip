@@ -56,3 +56,14 @@ def test_empty_batch_raises():
     with mock.patch.object(G, "llm_json", return_value={"posts": []}):
         with pytest.raises(G.GenerationError):
             G.generate_posts(CFG, "2026-07-27", 1)
+
+
+def test_the_writer_is_told_the_date_and_one_call_to_action():
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 22, 18, 0, tzinfo=timezone.utc)
+    with mock.patch.object(G, "llm_json", return_value=_ok_batch()) as llm:
+        G.generate_posts(CFG, "2026-12-28", 1, now=now)
+    system = llm.call_args[0][0]
+    assert "Today is Tuesday, December 22, 2026." in system
+    assert G.ONE_CTA_RULE in system
+    assert "EXACTLY ONE call to action" in G.ONE_CTA_RULE and "first comment" in G.ONE_CTA_RULE
