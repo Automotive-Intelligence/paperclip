@@ -109,7 +109,25 @@ def _brief(title: str, fingerprint: str, detail: str = "") -> None:
         logger.warning("[gate-checker] brief line not filed: %s", type(e).__name__)
 
 
+def _record_heartbeat() -> None:
+    """Tell the Railway watchdog this run completed (heartbeats.social_gate_checker_max_age_hours).
+    A failure to record must never break the checker."""
+    try:
+        from services.watchdog import record_heartbeat
+        record_heartbeat("social_gate_checker")
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[gate-checker] heartbeat write failed: %s", e)
+
+
 def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """One checker run. Every run that returns (all clear, failures found, Zernio
+    unreadable, no posts) records the heartbeat; a run that raises records nothing."""
+    out = _run_checker_once(now)
+    _record_heartbeat()
+    return out
+
+
+def _run_checker_once(now: Optional[datetime] = None) -> Dict[str, Any]:
     from tools import zernio_lock
     now = now or _now()
     out: Dict[str, Any] = {"ok": True, "profiles_read": 0, "posts_checked": 0,
