@@ -62,7 +62,11 @@ def iris_review(image_bytes: bytes, brand_cfg: Dict[str, Any]) -> Dict[str, Any]
         "anywhere in the image; a real OEM logo or vehicle badge; a recognizable luxury "
         "OEM vehicle (Mercedes/Audi/BMW grille); an off-palette or off-brand look; a "
         "fabricated human face presented as a real person; obvious AI artifacts "
-        "(warped hands, melted objects, nonsense UI). "
+        "(warped hands, melted objects, nonsense UI); a vehicle in ANY form (a photo, "
+        "drawing, wireframe, outline, silhouette, icon or hologram of a car, truck or "
+        "other vehicle, on a screen or not); a lit screen or display showing content "
+        "(charts, drawings, text, icons, a user interface, a hologram). A blank, dark or "
+        "switched-off screen is fine. "
         "Return ONLY JSON: {\"passed\": true|false, \"reason\": \"specific reason\"}."
         % (brand_cfg.get("display_name", ""), brand_cfg.get("themes_note", ""))
     )
