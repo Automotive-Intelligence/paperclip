@@ -195,4 +195,12 @@ def run_checker(now: Optional[datetime] = None) -> Dict[str, Any]:
         out["ok"] = False
     logger.info("[gate-checker] %s", {k: (len(v) if isinstance(v, list) else v)
                                       for k, v in out.items()})
+    # Which posts, not just how many: a count can stay flat while the posts change.
+    # Ids only (pulled_back holds result dicts; take their post_id), at most 20 each.
+    ids = {k: [str(p.get("post_id") or "") if isinstance(p, dict) else str(p) for p in out[k]]
+           for k in ("live_unproven", "pulled_back")}
+    if any(ids.values()):
+        logger.info("[gate-checker] ids %s", " ".join(
+            f"{k}={','.join(v[:20])}" + (f" +{len(v) - 20} more" if len(v) > 20 else "")
+            for k, v in ids.items()))
     return out
