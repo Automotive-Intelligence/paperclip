@@ -53,9 +53,9 @@ BRAND_TO_PROFILE_ID = {
 # Used as a case-insensitive fallback when the brand has no pinned profile id.
 BRAND_TO_PROFILE = {
     "automotive intelligence": "Automotive Intelligence",
-    # WD reuses the legacy Calling Digital profile (its pre-rebrand identity;
-    # @callingdigital handles already connected). Owner decision 2026-06-30.
-    "worship digital": "Calling Digital",
+    # WD posts on its own "Worship Digital" profile (Michael, 2026-12-24). The legacy
+    # Calling Digital profile it used from 2026-06-30 holds no accounts.
+    "worship digital": "Worship Digital",
     "the ai phone guy": "AI Phone Guy",
     "ai phone guy": "AI Phone Guy",
     "agent empire": "Agent Empire",

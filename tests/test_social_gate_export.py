@@ -129,8 +129,10 @@ def test_weekly_engine_export_brand_writes_packets_only(writes, gate_fakes, monk
     """Step 2: the engine writes packets for Iris and Michael and nothing else. No
     outbox file, no Zernio call, no upload."""
     from services import studio_social_engine as e
-    cfg = {**e._load_cfg()["brands"]["worship_digital"], "brand_key": "worship_digital"}
-    assert cfg["social_mode"] == "export"
+    # No shipped brand is by-hand since 2026-12-24 (Worship Digital posts through
+    # Zernio), so the by-hand mode is set here to keep this road tested.
+    cfg = {**e._load_cfg()["brands"]["worship_digital"], "brand_key": "worship_digital",
+           "social_mode": "export"}
     produced = {"kept": [{"key": "p1", "platforms": {"facebook": "a", "instagram": "b"}}],
                 "media_bytes": {"p1": b"\x89PNG"}, "dropped": [], "stamps": []}
     monkeypatch.setenv("SLIPSTREAM_GH_TOKEN", "tok")

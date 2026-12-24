@@ -20,6 +20,7 @@ class TestResolveProfile(unittest.TestCase):
         return {
             "Automotive Intelligence": "69c8a44fb1f41d9da07b5b4e",
             "Calling Digital": "69c8abdaaf24ea7f56b48115",
+            "Worship Digital": "6a43c691f7c6f83cad6d3395",
             "Bookd": BOOKD_ID,
         }
 
@@ -69,11 +70,11 @@ class TestResolveProfile(unittest.TestCase):
         self.assertEqual(pid, "69c8a44fb1f41d9da07b5b4e")
         self.assertEqual(disp, "Automotive Intelligence")
 
-    def test_wd_resolves_via_legacy_calling_digital_profile(self):
+    def test_wd_resolves_to_its_own_profile_not_the_legacy_one(self):
         from tools.studio_publish import resolve_profile
         disp, pid = resolve_profile("Worship Digital", self._live_profiles())
-        self.assertEqual(pid, "69c8abdaaf24ea7f56b48115")
-        self.assertEqual(disp, "Calling Digital")
+        self.assertEqual(pid, "6a43c691f7c6f83cad6d3395")
+        self.assertEqual(disp, "Worship Digital")
 
 
 if __name__ == "__main__":
