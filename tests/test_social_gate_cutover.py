@@ -191,10 +191,12 @@ def _good_log(client):
 
 
 def _open_source():
-    """The passkey module as it would read if the window were reopened in code."""
+    """The passkey module as shipped: the window open (reopened Dec 24, 2026, w2),
+    nothing pinned. The pin tests run on exactly this file."""
     src = open(PASSKEY_FILE, encoding="utf-8").read()
-    assert src.count("\nREGISTRATION_WINDOW_OPEN = False\n") == 1
-    return src.replace("\nREGISTRATION_WINDOW_OPEN = False\n", "\nREGISTRATION_WINDOW_OPEN = True\n")
+    assert src.count("\nREGISTRATION_WINDOW_OPEN = True\n") == 1
+    assert src.count("\nREGISTRATION_WINDOW_OPEN = False\n") == 0
+    return src
 
 
 def _open_copy(target):
@@ -282,13 +284,56 @@ def test_the_pin_tool_runs_pin_candidate_from_an_exported_log(client, gate_fakes
     assert target.read_text() == _open_source()
 
 
-def test_the_shipped_window_is_closed_and_cannot_be_pinned():
-    """Dec 20, 2026: posts go out on the release rules, so no key is needed."""
+def test_the_shipped_window_is_open_w2_and_nothing_is_pinned():
+    """Dec 24, 2026: reopened on Michael's yes (his Dec 21 ruling makes his approval
+    of each piece the release step; #342 turned rule release off). A new window id,
+    nothing pinned, nothing confirmed, so nothing approves until the pin commit."""
     src = open(PASSKEY_FILE, encoding="utf-8").read()
-    assert "\nREGISTRATION_WINDOW_OPEN = False\n" in src
+    assert "\nREGISTRATION_WINDOW_OPEN = True\n" in src
+    assert '\nREGISTRATION_WINDOW_ID = "2026-12-24-w2"\n' in src
     assert "\nPINNED_CREDENTIAL: Optional[Dict[str, str]] = None\n" in src
+    assert "\nPIN_CONFIRMED_BY_TP = False\n" in src
+    assert passkey.REGISTRATION_WINDOW_OPEN is True
+    assert passkey.REGISTRATION_WINDOW_ID == "2026-12-24-w2"
+    assert passkey.PINNED_CREDENTIAL is None and passkey.PIN_CONFIRMED_BY_TP is False
+    assert passkey.registration_open() is True
+    assert passkey.approvals_enabled() is False
+
+
+def test_a_closed_window_cannot_be_pinned():
+    """The pin commit needs the window open: once closed (as the pin commit leaves
+    it), pin_source refuses to pin again."""
+    closed = _open_source().replace("\nREGISTRATION_WINDOW_OPEN = True\n",
+                                    "\nREGISTRATION_WINDOW_OPEN = False\n")
     with pytest.raises(passkey.PasskeyRefused):
-        passkey.pin_source(src, {"credential_id": "A" * 22, "public_key": "B" * 100})
+        passkey.pin_source(closed, {"credential_id": "A" * 22, "public_key": "B" * 100})
+
+
+def test_w1_rows_count_for_nothing_in_the_shipped_w2_window():
+    """Rows logged under the Dec 17 window (w1) count for nothing in the shipped
+    window: not as a registration, not as an attempt that voids, not as a candidate
+    sign-in, not as failures that close the window."""
+    assert passkey.REGISTRATION_WINDOW_ID == "2026-12-24-w2"
+    w1 = "2026-12-17-w1"
+    w1_rows = ([{"outcome": "registered", "credential_id": "CCCC", "public_key": "DDDD",
+                 "window_id": w1, "at": H.NOW},
+                {"outcome": "refused", "window_id": w1, "at": H.NOW},
+                {"outcome": passkey.CANDIDATE_OTHER, "window_id": w1, "at": H.NOW},
+                {"outcome": passkey.CANDIDATE_OK, "credential_id": "AAAA", "window_id": w1,
+                 "at": H.NOW}]
+               + [{"outcome": passkey.VERIFY_FAILED, "window_id": w1}
+                  for _ in range(passkey.MAX_VERIFY_FAILURES + 1)])
+    assert passkey.this_window(w1_rows) == []
+    assert passkey.window_spent(w1_rows) is False
+    with pytest.raises(passkey.PasskeyRefused, match="0 registration attempts"):
+        passkey.the_one_registration(w1_rows)
+    reg = {"outcome": "registered", "credential_id": "AAAA", "public_key": "BBBB",
+           "window_id": passkey.REGISTRATION_WINDOW_ID, "at": H.NOW}
+    assert passkey.the_one_registration(w1_rows + [reg]) == reg
+    # w1's successful candidate sign-in on the same credential id does not stand in
+    # for one in w2.
+    with pytest.raises(passkey.PasskeyRefused, match="0 successful"):
+        passkey.pin_candidate(w1_rows + [reg], said_at=H.NOW)
 
 
 def test_a_reopened_file_is_pinnable_in_exactly_three_lines():
