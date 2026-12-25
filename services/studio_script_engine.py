@@ -10,7 +10,7 @@ Behavior:
   1. If `scripts/SHOOT_<next-tuesday>.md` already exists in avo-telemetry
      (hand-authored, e.g. the founding slate), email THAT verbatim. Human
      sheets always win; the engine never overwrites one.
-  2. Otherwise generate one script per LIVE brand (_BRANDS) with llm_json against the
+  2. Otherwise generate one script per LIVE brand (_BRANDS minus _PAUSED) with llm_json against the
      file-84 5-part structure + per-brand file-107 pillar + file-117 format
      constraints, run the deterministic gate, retry once with the violations
      fed back, then commit + email.
@@ -23,8 +23,8 @@ Gate (deterministic, absolute on purpose — nuanced rules rot):
   length 100-230 words · no "$"-figures, no percent-stat other than the
   take-QC'd Invoca 3% line · no #fyp/#viral/#foryou · Equity Pulse carries no
   pre-approved/guaranteed/never-sell language · no script for a
-  STOPPED brand (BAE, Book'd) · title must not overlap an existing shot
-  script (token-Jaccard).
+  STOPPED brand (BAE, Book'd) or a PAUSED brand (_PAUSED) · title must not
+  overlap an existing shot script (token-Jaccard).
 """
 from __future__ import annotations
 
@@ -142,6 +142,30 @@ _BRANDS: List[Dict[str, str]] = [
               "car.' Tagline: 'Know your number before anyone else does.'"},
 ]
 
+# PAUSED brands: kept in _BRANDS with their rules intact, but the engine writes
+# no script for them, so nothing is generated, gated, committed or emailed.
+# Unlike STOPPED (BAE, Book'd) this is temporary: unpausing is deleting the
+# one entry here. A hand-authored SHOOT_<tuesday>.md still delivers verbatim.
+_PAUSED: Dict[str, str] = {
+    "ep": "Michael, Dec 25 2026: Equity Pulse social work paused; trying HeyCatch",
+}
+
+
+def _live_brands() -> List[Dict[str, str]]:
+    """The brands this run writes for: _BRANDS in order, minus _PAUSED."""
+    return [b for b in _BRANDS if b["key"] not in _PAUSED]
+
+
+def _paused_brand_hit(brand: str) -> Optional[str]:
+    """The paused key a returned script's brand label names, if any."""
+    label = brand.strip().lower()
+    for b in _BRANDS:
+        if b["key"] in _PAUSED and label in (b["key"], b["name"].lower()):
+            return b["key"]
+    if "ep" in _PAUSED and _EP_BRAND_RE.search(brand):
+        return "ep"
+    return None
+
 
 # ---------------------------------------------------------------- dates
 def next_tuesday(today: Optional[date] = None) -> date:
@@ -213,6 +237,10 @@ def gate_videos(videos: List[Dict[str, Any]], existing_titles: List[str]) -> Lis
             v.append(f"{label}: banned hashtag (#fyp/#viral/#foryou)")
         if _STOPPED_BRAND_RE.search(str(vid.get("brand", ""))):
             v.append(f"{label}: stopped brand (BAE and Book'd are out of the rotation)")
+        paused = _paused_brand_hit(str(vid.get("brand", "")))
+        if paused:
+            v.append(f"{label}: paused brand '{paused}' (no scripts while it is "
+                     f"in _PAUSED)")
         if _EP_BRAND_RE.search(str(vid.get("brand", ""))) and _EP_BANNED_RE.search(blob):
             v.append(f"{label}: Equity Pulse banned language "
                      f"(pre-approved / guaranteed / never sell)")
@@ -261,7 +289,9 @@ def generate_videos(existing_titles: List[str], week_note: str = "") -> List[Dic
     # 4 awareness to 1 conversion, which does not serve an MRR north star, so
     # the stage is ASSIGNED and alternates week to week.
     week = int(datetime.now(_CENTRAL).strftime("%V"))
-    for idx, b in enumerate(_BRANDS):
+    for key, why in _PAUSED.items():
+        logger.info("[script-engine] skipping paused brand %s: %s", key, why)
+    for idx, b in enumerate(_live_brands()):
         stage = "conversion" if (idx + week) % 2 == 0 else "awareness"
         dests = pages.get(b["key"], [])
         phone = _PHONE.get(b["key"])
