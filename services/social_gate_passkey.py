@@ -56,11 +56,11 @@ PINNED_CREDENTIAL: Optional[Dict[str, str]] = None
 # TP's word that it was him. Until then no approval counts.
 PIN_CONFIRMED_BY_TP = False
 
-# S2-A: the one-time registration window. REOPENED Dec 24, 2026 on Michael's yes:
-# his Dec 21 ruling makes his approval of each piece the release step, and #342
-# turned release by rules off, so his passkey is needed again. The window takes
-# exactly one registration and is closed again by the one pin commit
-# (tools/gate_pin.py), which sets this back to False.
+# S2-A: the one-time registration window. CLOSED Dec 25, 2026 on Michael's ruling
+# ("I want them to auto post"): release is by rules
+# (social_gate_rules.RULES_RELEASE_ON), not by his approval of each piece. A future
+# pin needs a commit that first reopens the window (sets this to True), because
+# pin_source requires that line.
 REGISTRATION_WINDOW_OPEN = False
 # Q1: which window the log rows belong to. Only this window's rows count. After
 # the window closes at run time (MAX_VERIFY_FAILURES), reopening takes a code
