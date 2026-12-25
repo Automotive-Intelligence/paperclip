@@ -61,7 +61,7 @@ PIN_CONFIRMED_BY_TP = False
 # turned release by rules off, so his passkey is needed again. The window takes
 # exactly one registration and is closed again by the one pin commit
 # (tools/gate_pin.py), which sets this back to False.
-REGISTRATION_WINDOW_OPEN = True
+REGISTRATION_WINDOW_OPEN = False
 # Q1: which window the log rows belong to. Only this window's rows count. After
 # the window closes at run time (MAX_VERIFY_FAILURES), reopening takes a code
 # change to a NEW id; old rows then count for nothing.

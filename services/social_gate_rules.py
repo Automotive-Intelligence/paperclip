@@ -56,9 +56,9 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
-RULES_RELEASE_ON = False
-RULES_VERSION = "2026-12-21.2"
-RETIRED_RULES_VERSIONS: tuple = ()
+RULES_RELEASE_ON = True
+RULES_VERSION = "2026-12-25.1"
+RETIRED_RULES_VERSIONS: tuple = ("2026-12-21.2",)
 ROADS = ("zernio", "export")
 
 # Rule 2. brand key -> its own picture library (tools/fal_assets BRAND_COLLECTIONS).

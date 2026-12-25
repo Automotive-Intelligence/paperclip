@@ -191,12 +191,14 @@ def _good_log(client):
 
 
 def _open_source():
-    """The passkey module as shipped: the window open (reopened Dec 24, 2026, w2),
-    nothing pinned. The pin tests run on exactly this file."""
+    """The passkey module as shipped (window closed Dec 25, 2026, nothing pinned),
+    reopened in its one window line, as a pin would first need. The pin tests run
+    on exactly this file."""
     src = open(PASSKEY_FILE, encoding="utf-8").read()
-    assert src.count("\nREGISTRATION_WINDOW_OPEN = True\n") == 1
-    assert src.count("\nREGISTRATION_WINDOW_OPEN = False\n") == 0
-    return src
+    assert src.count("\nREGISTRATION_WINDOW_OPEN = False\n") == 1
+    assert src.count("\nREGISTRATION_WINDOW_OPEN = True\n") == 0
+    return src.replace("\nREGISTRATION_WINDOW_OPEN = False\n",
+                       "\nREGISTRATION_WINDOW_OPEN = True\n")
 
 
 def _open_copy(target):
@@ -284,19 +286,20 @@ def test_the_pin_tool_runs_pin_candidate_from_an_exported_log(client, gate_fakes
     assert target.read_text() == _open_source()
 
 
-def test_the_shipped_window_is_open_w2_and_nothing_is_pinned():
-    """Dec 24, 2026: reopened on Michael's yes (his Dec 21 ruling makes his approval
-    of each piece the release step; #342 turned rule release off). A new window id,
-    nothing pinned, nothing confirmed, so nothing approves until the pin commit."""
+def test_the_shipped_window_is_closed_and_nothing_is_pinned():
+    """Dec 25, 2026: Michael, "I don't want an approval gate, I want them to auto
+    post." Release by rules is back on, so the per-piece approval page is not the
+    release step and the w2 window is closed again. Nothing pinned, nothing
+    confirmed, so nothing approves and nothing registers."""
     src = open(PASSKEY_FILE, encoding="utf-8").read()
-    assert "\nREGISTRATION_WINDOW_OPEN = True\n" in src
+    assert "\nREGISTRATION_WINDOW_OPEN = False\n" in src
     assert '\nREGISTRATION_WINDOW_ID = "2026-12-24-w2"\n' in src
     assert "\nPINNED_CREDENTIAL: Optional[Dict[str, str]] = None\n" in src
     assert "\nPIN_CONFIRMED_BY_TP = False\n" in src
-    assert passkey.REGISTRATION_WINDOW_OPEN is True
+    assert passkey.REGISTRATION_WINDOW_OPEN is False
     assert passkey.REGISTRATION_WINDOW_ID == "2026-12-24-w2"
     assert passkey.PINNED_CREDENTIAL is None and passkey.PIN_CONFIRMED_BY_TP is False
-    assert passkey.registration_open() is True
+    assert passkey.registration_open() is False
     assert passkey.approvals_enabled() is False
 
 
