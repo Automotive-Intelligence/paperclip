@@ -24,8 +24,8 @@
 # with no live account for a platform is skipped for that platform, never forced.
 #
 # business_key = the fal image key (NOT the display name); zernio_profile = the
-# Zernio profile display name (WD posts through the legacy Calling Digital
-# profile). platforms = the platforms to PRODUCE for; the live account set still
+# Zernio profile display name (WD posts on its own Worship Digital profile since
+# 2026-12-24). platforms = the platforms to PRODUCE for; the live account set still
 # gates what actually schedules.
 #
 # RELEASE RULES (Dec 20, 2026, Michael: "a human is not the guardrail"): every post is
@@ -77,16 +77,19 @@ brands:
       - "see how it works / book a discovery call at https://theaiphoneguy.com/discovery"
       - "get in touch at https://theaiphoneguy.com/contact"
   worship_digital:
-    # MANUAL 2026-09-03 (Michael): Zernio costs real money, so this brand is
-    # posted BY HAND. export = produce + gate as usual, then write a paste-ready
-    # pack to social_outbox/ and make ZERO Zernio calls. Set back to zernio to automate.
-    social_mode: export
+    # ZERNIO 2026-12-24 (Michael, asked "Do you want Worship Digital to post through
+    # Zernio to its Facebook, Instagram and X pages instead of by hand?"): "yes,
+    # worship digital posts through zernio". This reverses his 2026-09-03 by-hand
+    # decision (Zernio cost). Pages named on worshipdigital.co: facebook and instagram
+    # worshipdigitalco, x wrshipdigital. LinkedIn is not in his yes and the site names
+    # no LinkedIn page, so it is off the list.
+    social_mode: zernio
     display_name: "Worship Digital"
     business_key: worshipdigital
-    zernio_profile: "Calling Digital"   # WD routes through the legacy Calling Digital profile
+    zernio_profile: "Worship Digital"   # its own profile (6a43c691...); the legacy Calling Digital profile is empty
     enabled: true
     posts_per_run: 3   # SLOWED 2026-09-03 (Michael): was 7 (daily). 3 = Mon/Wed/Fri.
-    platforms: ["facebook", "linkedin", "instagram", "x"]
+    platforms: ["facebook", "instagram", "x"]
     voice: "full-service SMB marketing agency for the 380 corridor; practical, results-first; NOT faith-centered"
     themes_note: "SMB marketing: reporting clarity, stop-boosting-random-posts, local lead gen. Not churchy."
     picture_look: "photographic, bright and warm: a small marketing office by daylight, a tidy desk by a window, a notebook and a coffee mug, a meeting table with two chairs, natural wood, greens and soft white, friendly and grounded, never dark or neon, no shops or goods for sale"

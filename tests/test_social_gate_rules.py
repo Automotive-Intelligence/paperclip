@@ -59,6 +59,14 @@ def world(gate_fakes, monkeypatch):
     monkeypatch.setattr(G, "_reference_pictures", lambda lib: [png("white"), png("black")])
     monkeypatch.setattr(R, "_brief", lambda title, key, detail="": gate_fakes.briefs.append(
         f"{title} {detail}"))
+    # The by-hand road ("export") stays in the code, but since 2026-12-24 no shipped
+    # brand uses it: Worship Digital posts through Zernio. These tests still need a
+    # by-hand brand, so they put Worship Digital back in by-hand mode, with its old
+    # platform list. The shipped values are asserted in test_the_shipped_settings and
+    # test_worship_digital_posts_on_its_own_zernio_pages.
+    monkeypatch.setitem(G._config()["worship_digital"], "social_mode", "export")
+    monkeypatch.setitem(G._config()["worship_digital"], "platforms",
+                        ["facebook", "linkedin", "instagram", "x"])
     return gate_fakes
 
 
@@ -889,6 +897,34 @@ def test_the_shipped_settings():
                                                               "worship_digital"]
     for k in ("automotive_intelligence", "worship_digital"):
         assert cfg[k]["business_key"] == G.BRAND_PICTURES[k] and G.allowed_links(cfg[k])
+    wd = cfg["worship_digital"]                              # Michael, 2026-12-24
+    assert wd["social_mode"] == "zernio" and wd["zernio_profile"] == "Worship Digital"
+    assert wd["platforms"] == ["facebook", "instagram", "x"]
+    assert not any(v.get("enabled") and str(v.get("social_mode") or "zernio") == "export"
+                   for v in cfg.values())                    # no brand that is on is by-hand
+
+
+def test_worship_digital_posts_on_its_own_zernio_pages(world, monkeypatch):
+    """Shipped mode: a Zernio post on a page in the Worship Digital profile passes the
+    fixed rules; the same post on the old Calling Digital profile, or on another
+    brand's page, is refused; a by-hand pack item is refused."""
+    monkeypatch.setitem(G._config()["worship_digital"], "social_mode", "zernio")
+    monkeypatch.setitem(G._config()["worship_digital"], "platforms",
+                        ["facebook", "instagram", "x"])
+    world.z.accounts["acctw"] = "profw"
+    world.z.profiles.append({"_id": "profw", "name": "Worship Digital"})
+    world.z.accounts["acctc"] = "profc"
+    world.z.profiles.append({"_id": "profc", "name": "Calling Digital"})
+    kw = dict(brand="worship_digital", display="Worship Digital", text=WD_GOOD,
+              platform="facebook")
+    assert reasons(post("worship-p1-facebook", account="acctw", profile="profw", **kw)) == ""
+    for acct, prof in (("acctc", "profc"), ("acct1", "prof1"), ("acctw", "profc")):
+        assert "doesn't belong to this brand" in reasons(
+            post("worship-p1-facebook", account=acct, profile=prof, **kw))
+    assert "doesn't post on linkedin" in reasons(
+        post("worship-p1-linkedin", account="acctw", profile="profw",
+             **{**kw, "platform": "linkedin"}))
+    assert "posting route" in reasons(pack_item())
 
 
 # --------------------------------------------------------------------------- the writer's own pass

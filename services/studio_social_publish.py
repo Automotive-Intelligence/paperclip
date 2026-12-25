@@ -49,7 +49,7 @@ def _pid_of(acct: Dict[str, Any]) -> str:
 def resolve_accounts(profiles: List[Dict[str, Any]], accts: List[Dict[str, Any]],
                      profile_name: str) -> Dict[str, str]:
     """{zernio_platform: account_id} for the given Zernio profile display name.
-    Case-insensitive profile match (WD's profile is the legacy 'Calling Digital').
+    Case-insensitive profile match.
     Empty if the profile is not connected -- caller then skips the brand."""
     prof_id = next((pid for pname, pid in
                     {p.get("name"): p.get("_id") for p in profiles}.items()
