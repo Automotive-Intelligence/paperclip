@@ -7485,26 +7485,69 @@ async def ghl_webhook(payload: dict):
     return {"status": "received"}
 
 
+# ---- Inbound webhook auth ----
+# These routes accept a request only when their secret is configured and the request carries it. With no secret
+# configured, every request gets 401. The check runs before the body is read and before any handler runs.
+_WEBHOOK_SECRETS = {
+    "/webhooks/zernio": ("ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
+    "/concierge/zernio": ("CONCIERGE_ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
+    "/concierge/chatwoot": ("CONCIERGE_CHATWOOT_WEBHOOK_SECRET", "X-Concierge-Secret"),
+    "/webhook/marketing-content": ("MARKETING_WEBHOOK_SECRET", "X-Marketing-Secret"),
+    "/admin/marketing/publish": ("MARKETING_WEBHOOK_SECRET", "X-Marketing-Secret"),
+    "/webhooks/instantly": ("INSTANTLY_WEBHOOK_SECRET", "X-Instantly-Secret"),
+}
+# Senders that cannot set a header carry the secret as a query parameter on the registered URL instead.
+_WEBHOOK_QUERY_TOKENS = {"/webhooks/instantly": "token"}
+
+
+def _webhook_secret_ok(request: Request, route: str) -> bool:
+    env_name, header = _WEBHOOK_SECRETS[route]
+    expected = (os.getenv(env_name) or "").strip()
+    sent = (request.headers.get(header) or "").strip()
+    if not sent and route in _WEBHOOK_QUERY_TOKENS:
+        sent = (request.query_params.get(_WEBHOOK_QUERY_TOKENS[route]) or "").strip()
+    if not expected or not sent:
+        return False
+    return hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _webhook_refused(route: str) -> JSONResponse:
+    logging.warning("[webhook_auth] refused %s", route)
+    return JSONResponse(status_code=401, content={"status": "unauthorized"})
+
+
+async def _webhook_json(request: Request) -> Optional[Dict[str, Any]]:
+    """The body, read only after the secret check passed. None when it is not a JSON object."""
+    raw = await request.body()
+    if not raw.strip():
+        return {}
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+
+
 @app.post("/webhooks/instantly")
-async def instantly_webhook(payload: dict, request: Request):
+async def instantly_webhook(request: Request):
     """
     Instantly fires this on lead reply. Promotes the GHL contact to an
     Opportunity at $482 in the Intent Shown stage so the pipeline only
     contains intent-qualified leads (Phase 2b architecture).
 
-    Auth: shared secret in X-Instantly-Secret header (env INSTANTLY_WEBHOOK_SECRET).
+    Auth: shared secret (env INSTANTLY_WEBHOOK_SECRET). Instantly's webhook cannot
+    send custom headers, so it carries the secret as ?token=<secret> on the
+    registered URL; the X-Instantly-Secret header is also accepted. With no
+    secret configured, every request gets 401.
     Dedup: skips if the contact already has an opp in the pipeline.
     """
-    # Instantly's webhook cannot send custom headers, so it authenticates via a
-    # ?token=<secret> query param on the registered URL (matches this codebase's
-    # other path-secret webhooks). Header still accepted for backward compat.
-    secret = os.getenv("INSTANTLY_WEBHOOK_SECRET", "").strip()
-    sent = (request.headers.get("X-Instantly-Secret")
-            or request.query_params.get("token")
-            or "").strip()
-    if secret and sent != secret:
-        logging.warning("[instantly_webhook] auth failed")
-        return JSONResponse(status_code=401, content={"status": "unauthorized"})
+    if not _webhook_secret_ok(request, "/webhooks/instantly"):
+        return _webhook_refused("/webhooks/instantly")
+    payload = await _webhook_json(request)
+    if payload is None:
+        return JSONResponse(status_code=400, content={"status": "bad_request"})
 
     event = (payload.get("event_type") or payload.get("event") or "").lower()
     email = (payload.get("lead_email") or payload.get("email") or "").strip().lower()
@@ -7861,45 +7904,6 @@ async def ghl_appointment_webhook(
         "event_name": norm.get("event_name"),
     }
     return result
-
-
-# ---- Inbound webhook auth ----
-# These routes accept a request only when their secret is configured and the request carries it. With no secret
-# configured, every request gets 401. The check runs before the body is read and before any handler runs.
-_WEBHOOK_SECRETS = {
-    "/webhooks/zernio": ("ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
-    "/concierge/zernio": ("CONCIERGE_ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
-    "/concierge/chatwoot": ("CONCIERGE_CHATWOOT_WEBHOOK_SECRET", "X-Concierge-Secret"),
-    "/webhook/marketing-content": ("MARKETING_WEBHOOK_SECRET", "X-Marketing-Secret"),
-    "/admin/marketing/publish": ("MARKETING_WEBHOOK_SECRET", "X-Marketing-Secret"),
-}
-
-
-def _webhook_secret_ok(request: Request, route: str) -> bool:
-    env_name, header = _WEBHOOK_SECRETS[route]
-    expected = (os.getenv(env_name) or "").strip()
-    sent = (request.headers.get(header) or "").strip()
-    if not expected or not sent:
-        return False
-    return hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
-
-
-def _webhook_refused(route: str) -> JSONResponse:
-    logging.warning("[webhook_auth] refused %s", route)
-    return JSONResponse(status_code=401, content={"status": "unauthorized"})
-
-
-async def _webhook_json(request: Request) -> Optional[Dict[str, Any]]:
-    """The body, read only after the secret check passed. None when it is not a JSON object."""
-    raw = await request.body()
-    if not raw.strip():
-        return {}
-    try:
-        body = json.loads(raw)
-    except ValueError:
-        return None
-    return body if isinstance(body, dict) else None
-
 
 
 # ── Marketing pipeline (generation upstream, Zernio distribution) ────────────

@@ -1,11 +1,12 @@
-"""Webhook auth on /webhooks/zernio, /concierge/zernio, /concierge/chatwoot, /webhook/marketing-content and
-/admin/marketing/publish.
+"""Webhook auth on /webhooks/zernio, /concierge/zernio, /concierge/chatwoot, /webhook/marketing-content,
+/admin/marketing/publish and /webhooks/instantly.
 
 A request is accepted only when the route's secret is configured and the request carries it. Otherwise it gets 401,
 before the body is read and before any handler runs: no model call, no packet, no push, no ledger write, no
-Chatwoot call, no approval-queue write and no Zernio call. Everything outside the app is mocked; nothing here touches the network.
+Chatwoot call, no approval-queue write, no Zernio call and no GHL contact or opportunity. Everything outside the app is mocked; nothing here touches the network.
 """
 import ast
+import contextlib
 import json
 import pathlib
 from unittest import mock
@@ -22,6 +23,7 @@ ROUTES = {
     "/concierge/chatwoot": ("CONCIERGE_CHATWOOT_WEBHOOK_SECRET", "X-Concierge-Secret"),
     "/webhook/marketing-content": ("MARKETING_WEBHOOK_SECRET", "X-Marketing-Secret"),
     "/admin/marketing/publish": ("MARKETING_WEBHOOK_SECRET", "X-Marketing-Secret"),
+    "/webhooks/instantly": ("INSTANTLY_WEBHOOK_SECRET", "X-Instantly-Secret"),
 }
 SECRET = "test-webhook-secret-0123456789"
 ZERNIO_EVENT = {"event": "post.published", "data": {"id": "post_1"}}
@@ -29,8 +31,9 @@ ZERNIO_DM = {"event": "message.received", "data": {"conversationId": "c1", "acco
 CHATWOOT = {"event": "message_created", "message_type": "incoming", "content": "hi", "conversation": {"id": 1}, "account": {"id": 1}}
 INTAKE = {"business_key": "aipg", "subject": "s", "content": "hello", "platforms": ["instagram"]}
 PUBLISH = {"artifact_id": "art_1"}
+INSTANTLY = {"event_type": "reply_received", "lead_email": "lead@example.com", "reply_text": "interested"}
 BODIES = {"/webhooks/zernio": ZERNIO_EVENT, "/concierge/zernio": ZERNIO_DM, "/concierge/chatwoot": CHATWOOT,
-          "/webhook/marketing-content": INTAKE, "/admin/marketing/publish": PUBLISH}
+          "/webhook/marketing-content": INTAKE, "/admin/marketing/publish": PUBLISH, "/webhooks/instantly": INSTANTLY}
 
 
 @pytest.fixture
@@ -43,29 +46,32 @@ def client(monkeypatch):
 @pytest.fixture
 def side_effects():
     """Every way a request could reach outside the app, mocked so a call is seen and nothing is sent."""
-    with mock.patch.object(concierge, "_claude") as claude, \
-         mock.patch.object(concierge, "_send") as send, \
-         mock.patch.object(concierge, "_handoff") as handoff, \
-         mock.patch.object(concierge, "_zernio_send") as zernio_send, \
-         mock.patch.object(concierge, "_draft_reply_packet") as packet, \
-         mock.patch.object(concierge, "handle_zernio") as handle_zernio, \
-         mock.patch.object(concierge, "handle_webhook") as handle_webhook, \
-         mock.patch("services.social_gate_store.write_packet") as write_packet, \
-         mock.patch("services.social_gate_push.maybe_push") as push, \
-         mock.patch("services.database.execute_query") as execute_query, \
-         mock.patch("services.artifact.create_artifact") as create_artifact, \
-         mock.patch("services.approval_queue.queue_artifact") as queue_artifact, \
-         mock.patch("services.approval_queue.get_artifact_record") as get_record, \
-         mock.patch("services.distribution.get_zernio_client") as zernio_client, \
-         mock.patch("requests.post") as http_post:
-        yield {
-            "model call (_claude)": claude, "Chatwoot send": send, "Chatwoot handoff": handoff, "Zernio send": zernio_send,
-            "reply packet": packet, "handle_zernio": handle_zernio, "handle_webhook": handle_webhook,
-            "write_packet": write_packet, "push to Michael": push, "dedupe ledger (execute_query)": execute_query,
-            "any HTTP POST (Anthropic, Chatwoot)": http_post,
-            "create_artifact": create_artifact, "approval queue write": queue_artifact,
-            "artifact lookup": get_record, "Zernio client": zernio_client,
-        }
+    targets = {
+        "model call (_claude)": mock.patch.object(concierge, "_claude"),
+        "Chatwoot send": mock.patch.object(concierge, "_send"),
+        "Chatwoot handoff": mock.patch.object(concierge, "_handoff"),
+        "Zernio send": mock.patch.object(concierge, "_zernio_send"),
+        "reply packet": mock.patch.object(concierge, "_draft_reply_packet"),
+        "handle_zernio": mock.patch.object(concierge, "handle_zernio"),
+        "handle_webhook": mock.patch.object(concierge, "handle_webhook"),
+        "write_packet": mock.patch("services.social_gate_store.write_packet"),
+        "push to Michael": mock.patch("services.social_gate_push.maybe_push"),
+        "dedupe ledger (execute_query)": mock.patch("services.database.execute_query"),
+        "any HTTP POST (Anthropic, Chatwoot)": mock.patch("requests.post"),
+        "create_artifact": mock.patch("services.artifact.create_artifact"),
+        "approval queue write": mock.patch("services.approval_queue.queue_artifact"),
+        "artifact lookup": mock.patch("services.approval_queue.get_artifact_record"),
+        "Zernio client": mock.patch("services.distribution.get_zernio_client"),
+        "GHL contact search": mock.patch.object(paperclip, "search_contact"),
+        "GHL contact tags": mock.patch.object(paperclip, "update_contact_tags"),
+        "GHL opportunity": mock.patch.object(paperclip, "create_opportunity"),
+        "GHL pipeline read": mock.patch.object(paperclip, "get_pipeline_opportunities"),
+        "revenue event": mock.patch.object(paperclip, "track_event"),
+        "Twenty intake": mock.patch("services.intent_inbound.handle_event"),
+        "hot-reply alert to Michael": mock.patch("core.notifier.notify_hot_reply"),
+    }
+    with contextlib.ExitStack() as stack:
+        yield {name: stack.enter_context(patcher) for name, patcher in targets.items()}
 
 
 def _nothing_called(effects):
@@ -147,6 +153,44 @@ def test_correct_secret_reaches_publish_and_the_approval_flag_still_applies(clie
     assert r.status_code == 403 and r.json()["status"] == "not_approved"
     side_effects["artifact lookup"].assert_called_once_with("art_1")
     side_effects["Zernio client"].assert_not_called()
+
+
+def test_instantly_query_token_goes_through_the_same_check(client, side_effects, monkeypatch):
+    # No secret configured: any token is refused.
+    for q in ("?token=anything", "?token=", "?token=" + SECRET):
+        assert client.post("/webhooks/instantly" + q, json=INSTANTLY).status_code == 401, q
+    # Secret configured: a wrong or partial token is refused.
+    monkeypatch.setenv("INSTANTLY_WEBHOOK_SECRET", SECRET)
+    for q in ("", "?token=anything", "?token=" + SECRET[:-1], "?token=" + SECRET + "x", "?other=" + SECRET):
+        assert client.post("/webhooks/instantly" + q, json=INSTANTLY).status_code == 401, q
+    # A wrong header is not rescued by a right token.
+    r = client.post("/webhooks/instantly?token=" + SECRET, json=INSTANTLY, headers={"X-Instantly-Secret": "wrong"})
+    assert r.status_code == 401
+    _nothing_called(side_effects)
+
+
+@pytest.mark.parametrize("route", sorted(r for r in ROUTES if r != "/webhooks/instantly"))
+def test_only_instantly_takes_the_secret_as_a_query_token(client, side_effects, monkeypatch, route):
+    env_name, _header = ROUTES[route]
+    monkeypatch.setenv(env_name, SECRET)
+    r = client.post(route + "?token=" + SECRET, json=BODIES[route])
+    assert r.status_code == 401
+    _nothing_called(side_effects)
+    assert set(paperclip._WEBHOOK_QUERY_TOKENS) == {"/webhooks/instantly"}
+
+
+@pytest.mark.parametrize("how", ["query", "header"])
+def test_correct_instantly_secret_reaches_the_handler(client, side_effects, monkeypatch, how):
+    monkeypatch.setenv("INSTANTLY_WEBHOOK_SECRET", SECRET)
+    side_effects["GHL contact search"].return_value = None
+    if how == "query":
+        r = client.post("/webhooks/instantly?token=" + SECRET, json=INSTANTLY)
+    else:
+        r = client.post("/webhooks/instantly", json=INSTANTLY, headers={"X-Instantly-Secret": SECRET})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"status": "contact_not_found", "email": "lead@example.com"}
+    side_effects["GHL contact search"].assert_called_once_with(email="lead@example.com")
+    side_effects["GHL opportunity"].assert_not_called()
 
 
 def test_correct_secret_with_a_body_that_is_not_a_json_object_is_a_400(client, side_effects, monkeypatch):
