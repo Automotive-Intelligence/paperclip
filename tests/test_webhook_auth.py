@@ -1,8 +1,9 @@
-"""Webhook auth on /webhooks/zernio, /concierge/zernio and /concierge/chatwoot.
+"""Webhook auth on /webhooks/zernio, /concierge/zernio, /concierge/chatwoot, /webhook/marketing-content and
+/admin/marketing/publish.
 
 A request is accepted only when the route's secret is configured and the request carries it. Otherwise it gets 401,
-before the body is read and before any handler runs: no model call, no packet, no push, no ledger write and no
-Chatwoot call. Everything outside the app is mocked; nothing here touches the network.
+before the body is read and before any handler runs: no model call, no packet, no push, no ledger write, no
+Chatwoot call, no approval-queue write and no Zernio call. Everything outside the app is mocked; nothing here touches the network.
 """
 import ast
 import json
@@ -19,12 +20,17 @@ ROUTES = {
     "/webhooks/zernio": ("ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
     "/concierge/zernio": ("CONCIERGE_ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
     "/concierge/chatwoot": ("CONCIERGE_CHATWOOT_WEBHOOK_SECRET", "X-Concierge-Secret"),
+    "/webhook/marketing-content": ("MARKETING_WEBHOOK_SECRET", "X-Marketing-Secret"),
+    "/admin/marketing/publish": ("MARKETING_WEBHOOK_SECRET", "X-Marketing-Secret"),
 }
 SECRET = "test-webhook-secret-0123456789"
 ZERNIO_EVENT = {"event": "post.published", "data": {"id": "post_1"}}
 ZERNIO_DM = {"event": "message.received", "data": {"conversationId": "c1", "accountId": "a1", "text": "hi"}}
 CHATWOOT = {"event": "message_created", "message_type": "incoming", "content": "hi", "conversation": {"id": 1}, "account": {"id": 1}}
-BODIES = {"/webhooks/zernio": ZERNIO_EVENT, "/concierge/zernio": ZERNIO_DM, "/concierge/chatwoot": CHATWOOT}
+INTAKE = {"business_key": "aipg", "subject": "s", "content": "hello", "platforms": ["instagram"]}
+PUBLISH = {"artifact_id": "art_1"}
+BODIES = {"/webhooks/zernio": ZERNIO_EVENT, "/concierge/zernio": ZERNIO_DM, "/concierge/chatwoot": CHATWOOT,
+          "/webhook/marketing-content": INTAKE, "/admin/marketing/publish": PUBLISH}
 
 
 @pytest.fixture
@@ -47,12 +53,18 @@ def side_effects():
          mock.patch("services.social_gate_store.write_packet") as write_packet, \
          mock.patch("services.social_gate_push.maybe_push") as push, \
          mock.patch("services.database.execute_query") as execute_query, \
+         mock.patch("services.artifact.create_artifact") as create_artifact, \
+         mock.patch("services.approval_queue.queue_artifact") as queue_artifact, \
+         mock.patch("services.approval_queue.get_artifact_record") as get_record, \
+         mock.patch("services.distribution.get_zernio_client") as zernio_client, \
          mock.patch("requests.post") as http_post:
         yield {
             "model call (_claude)": claude, "Chatwoot send": send, "Chatwoot handoff": handoff, "Zernio send": zernio_send,
             "reply packet": packet, "handle_zernio": handle_zernio, "handle_webhook": handle_webhook,
             "write_packet": write_packet, "push to Michael": push, "dedupe ledger (execute_query)": execute_query,
             "any HTTP POST (Anthropic, Chatwoot)": http_post,
+            "create_artifact": create_artifact, "approval queue write": queue_artifact,
+            "artifact lookup": get_record, "Zernio client": zernio_client,
         }
 
 
@@ -92,9 +104,9 @@ def test_refused_before_the_body_is_parsed(client, side_effects, route):
 @pytest.mark.parametrize("route", sorted(ROUTES))
 def test_another_routes_secret_does_not_open_this_one(client, side_effects, monkeypatch, route):
     env_name, header = ROUTES[route]
-    for other, (other_env, _h) in ROUTES.items():
-        if other_env != env_name:
-            monkeypatch.setenv(other_env, SECRET)
+    others = {e for e, _h in ROUTES.values() if e != env_name}
+    for other_env in others:
+        monkeypatch.setenv(other_env, SECRET)
     r = client.post(route, json=BODIES[route], headers={header: SECRET})
     assert r.status_code == 401
     _nothing_called(side_effects)
@@ -117,6 +129,24 @@ def test_correct_secret_reaches_the_concierge_handlers(client, side_effects, mon
     side_effects["handle_zernio"].assert_called_once_with(ZERNIO_DM)
     assert client.post("/concierge/chatwoot", json=CHATWOOT, headers={"X-Concierge-Secret": SECRET}).json() == {"ok": True}
     side_effects["handle_webhook"].assert_called_once_with(CHATWOOT)
+
+
+def test_correct_secret_reaches_marketing_intake(client, side_effects, monkeypatch):
+    monkeypatch.setenv("MARKETING_WEBHOOK_SECRET", SECRET)
+    side_effects["approval queue write"].return_value = "art_9"
+    r = client.post("/webhook/marketing-content", json=INTAKE, headers={"X-Marketing-Secret": SECRET})
+    assert r.status_code == 200, r.text
+    side_effects["approval queue write"].assert_called_once()
+    side_effects["Zernio client"].assert_not_called()
+
+
+def test_correct_secret_reaches_publish_and_the_approval_flag_still_applies(client, side_effects, monkeypatch):
+    monkeypatch.setenv("MARKETING_WEBHOOK_SECRET", SECRET)
+    side_effects["artifact lookup"].return_value = {"status": "pending", "content": "x", "metadata": {}}
+    r = client.post("/admin/marketing/publish", json=PUBLISH, headers={"X-Marketing-Secret": SECRET})
+    assert r.status_code == 403 and r.json()["status"] == "not_approved"
+    side_effects["artifact lookup"].assert_called_once_with("art_1")
+    side_effects["Zernio client"].assert_not_called()
 
 
 def test_correct_secret_with_a_body_that_is_not_a_json_object_is_a_400(client, side_effects, monkeypatch):

@@ -7863,10 +7863,49 @@ async def ghl_appointment_webhook(
     return result
 
 
+# ---- Inbound webhook auth ----
+# These routes accept a request only when their secret is configured and the request carries it. With no secret
+# configured, every request gets 401. The check runs before the body is read and before any handler runs.
+_WEBHOOK_SECRETS = {
+    "/webhooks/zernio": ("ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
+    "/concierge/zernio": ("CONCIERGE_ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
+    "/concierge/chatwoot": ("CONCIERGE_CHATWOOT_WEBHOOK_SECRET", "X-Concierge-Secret"),
+    "/webhook/marketing-content": ("MARKETING_WEBHOOK_SECRET", "X-Marketing-Secret"),
+    "/admin/marketing/publish": ("MARKETING_WEBHOOK_SECRET", "X-Marketing-Secret"),
+}
+
+
+def _webhook_secret_ok(request: Request, route: str) -> bool:
+    env_name, header = _WEBHOOK_SECRETS[route]
+    expected = (os.getenv(env_name) or "").strip()
+    sent = (request.headers.get(header) or "").strip()
+    if not expected or not sent:
+        return False
+    return hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _webhook_refused(route: str) -> JSONResponse:
+    logging.warning("[webhook_auth] refused %s", route)
+    return JSONResponse(status_code=401, content={"status": "unauthorized"})
+
+
+async def _webhook_json(request: Request) -> Optional[Dict[str, Any]]:
+    """The body, read only after the secret check passed. None when it is not a JSON object."""
+    raw = await request.body()
+    if not raw.strip():
+        return {}
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+
 # ── Marketing pipeline (generation upstream, Zernio distribution) ────────────
 
 @app.post("/webhook/marketing-content")
-async def marketing_content_webhook(payload: dict, request: Request):
+async def marketing_content_webhook(request: Request):
     """Intake for marketing content from Zoe / Sofia / Chase.
 
     Routes the post by platform and queues it into the approval queue. It
@@ -7874,14 +7913,15 @@ async def marketing_content_webhook(payload: dict, request: Request):
     and Zernio. After Michael approves the artifact, POST
     /admin/marketing/publish hands it to Zernio.
 
-    Auth: shared secret in X-Marketing-Secret (env MARKETING_WEBHOOK_SECRET).
+    Auth: shared secret in X-Marketing-Secret (env MARKETING_WEBHOOK_SECRET). With
+    no secret configured, every request gets 401.
     Idempotent: a deterministic dedupe_key is derived per content item.
     """
-    secret = os.getenv("MARKETING_WEBHOOK_SECRET", "").strip()
-    sent = (request.headers.get("X-Marketing-Secret") or "").strip()
-    if secret and sent != secret:
-        logging.warning("[marketing_content_webhook] auth failed")
-        return JSONResponse(status_code=401, content={"status": "unauthorized"})
+    if not _webhook_secret_ok(request, "/webhook/marketing-content"):
+        return _webhook_refused("/webhook/marketing-content")
+    payload = await _webhook_json(request)
+    if payload is None:
+        return JSONResponse(status_code=400, content={"status": "bad_request"})
 
     business_key = (payload.get("business_key") or "").strip()
     subject = (payload.get("subject") or "").strip()
@@ -7948,42 +7988,6 @@ async def marketing_content_webhook(payload: dict, request: Request):
     }
 
 
-# ---- Inbound webhook auth ----
-# These routes accept a request only when their secret is configured and the request carries it. With no secret
-# configured, every request gets 401. The check runs before the body is read and before any handler runs.
-_WEBHOOK_SECRETS = {
-    "/webhooks/zernio": ("ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
-    "/concierge/zernio": ("CONCIERGE_ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
-    "/concierge/chatwoot": ("CONCIERGE_CHATWOOT_WEBHOOK_SECRET", "X-Concierge-Secret"),
-}
-
-
-def _webhook_secret_ok(request: Request, route: str) -> bool:
-    env_name, header = _WEBHOOK_SECRETS[route]
-    expected = (os.getenv(env_name) or "").strip()
-    sent = (request.headers.get(header) or "").strip()
-    if not expected or not sent:
-        return False
-    return hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
-
-
-def _webhook_refused(route: str) -> JSONResponse:
-    logging.warning("[webhook_auth] refused %s", route)
-    return JSONResponse(status_code=401, content={"status": "unauthorized"})
-
-
-async def _webhook_json(request: Request) -> Optional[Dict[str, Any]]:
-    """The body, read only after the secret check passed. None when it is not a JSON object."""
-    raw = await request.body()
-    if not raw.strip():
-        return {}
-    try:
-        body = json.loads(raw)
-    except ValueError:
-        return None
-    return body if isinstance(body, dict) else None
-
-
 @app.post("/webhooks/zernio")
 async def zernio_events_webhook(request: Request):
     """Inbound from Zernio: post.published / post.failed events. We use
@@ -8025,7 +8029,7 @@ async def zernio_events_webhook(request: Request):
 
 
 @app.post("/admin/marketing/publish")
-async def marketing_publish(payload: dict, request: Request):
+async def marketing_publish(request: Request):
     """Publish an APPROVED marketing artifact to Zernio.
 
     This is the final post call. It requires the approval flag: the
@@ -8033,13 +8037,15 @@ async def marketing_publish(payload: dict, request: Request):
     the post-review step. Idempotency is enforced by the dedupe_key on the
     normalized Post, so a retry never double-posts.
 
-    Auth: shared secret in X-Marketing-Secret (env MARKETING_WEBHOOK_SECRET).
+    Auth: shared secret in X-Marketing-Secret (env MARKETING_WEBHOOK_SECRET). With
+    no secret configured, every request gets 401.
     Body: {"artifact_id": "..."}
     """
-    secret = os.getenv("MARKETING_WEBHOOK_SECRET", "").strip()
-    sent = (request.headers.get("X-Marketing-Secret") or "").strip()
-    if secret and sent != secret:
-        return JSONResponse(status_code=401, content={"status": "unauthorized"})
+    if not _webhook_secret_ok(request, "/admin/marketing/publish"):
+        return _webhook_refused("/admin/marketing/publish")
+    payload = await _webhook_json(request)
+    if payload is None:
+        return JSONResponse(status_code=400, content={"status": "bad_request"})
 
     artifact_id = (payload.get("artifact_id") or "").strip()
     if not artifact_id:
