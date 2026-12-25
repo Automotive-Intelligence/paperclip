@@ -878,7 +878,10 @@ def test_the_switch_off_stops_everything_and_voids_old_passes(world, monkeypatch
 
 def test_the_shipped_settings():
     src = open(G.__file__, encoding="utf-8").read()
-    assert re.search(r"^RULES_RELEASE_ON = False$", src, re.M)
+    assert re.search(r"^RULES_RELEASE_ON = True$", src, re.M)
+    assert re.search(r'^RULES_VERSION = "2026-12-25\.1"$', src, re.M)
+    assert re.search(r'^RETIRED_RULES_VERSIONS: tuple = \("2026-12-20\.5", "2026-12-21\.2"\)$',
+                     src, re.M)
     assert "getenv" not in src and "environ" not in src      # no setting opens it
     cfg = G._config()
     assert "agent_driveway" not in G.BRAND_PICTURES
