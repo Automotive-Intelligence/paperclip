@@ -47,6 +47,20 @@ def _offline_listen_player_check(monkeypatch):
     monkeypatch.setattr(se, "_listen_player_violation", lambda cfg, token, http=None: None)
 
 
+@pytest.fixture(autouse=True)
+def _offline_related_map(monkeypatch):
+    """run_brand adds every new post to the brand's Keep reading map, which reads
+    the map file from GitHub. Unit tests must not reach GitHub, so by default the
+    step passes and adds no file. tests/test_slipstream_related.py tests the real
+    function (imported before this patch applies) with fake HTTP. Production has
+    no bypass switch."""
+    try:
+        from services import slipstream_engine as se
+    except Exception:
+        return
+    monkeypatch.setattr(se, "_related_map_update", lambda cfg, post, token, http=None: (None, {}))
+
+
 class FakeTelemetry:
     """In-memory avo-telemetry for the approval gate's packet store. Test-only."""
 

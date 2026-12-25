@@ -33,6 +33,7 @@ from services.slipstream_generate import generate_post, revise_post
 from services.slipstream_github import (_API as _GH_API, _default_http as _gh_http,
                                         _existing_file_sha, merge_when_green, publish_post)
 from services.slipstream_images import generate_images
+from services.slipstream_related import add_post_to_map
 from services.slipstream_shopify import assemble_shopify_article, create_article_draft
 
 logger = logging.getLogger(__name__)
@@ -458,6 +459,38 @@ def _listen_player_violation(cfg: Dict[str, Any], token: str, http=None) -> Opti
     return None
 
 
+def _related_map_update(cfg: Dict[str, Any], post: Dict[str, Any], token: str,
+                        http=None) -> tuple:
+    """Slipstream standard (blog baseline 2026-12-07, fix 5): a repo brand that
+    publishes MDX files keeps a curated "Keep reading" map (`related_map:` in
+    config), and every new post joins it in the SAME PR, so no post ships as an
+    orphan. Returns (violation_or_None, {path: new_map_text}). Runs after the
+    content gate and before any image is bought, so a hold costs nothing.
+
+    WD (ts_posts_array), Book'd (tsx_post) and storefront brands link inline
+    and are not checked here."""
+    if cfg.get("format", "mdx") != "mdx" or not cfg.get("repo"):
+        return None, {}
+    path = cfg.get("related_map")
+    if not path:
+        return (f"Slipstream standard: no related_map configured for "
+                f"{cfg.get('brand_key', '?')} (add src/data/related-posts.ts to the "
+                f"site, then set related_map: in config/slipstream_brands.yaml)"), {}
+    base = cfg.get("base", "main")
+    try:
+        resp = (http or _gh_http)("GET", f"{_GH_API}/{cfg['repo']}/contents/{path}?ref={base}", token)
+        text = base64.b64decode(resp["content"]).decode("utf-8")
+    except Exception as e:
+        return f"Slipstream standard: related map {path} unreadable on {cfg['repo']}@{base}: {e}", {}
+    body = post.get("body_mdx") or post.get("body") or ""
+    post_text = " ".join([post.get("title", ""), post.get("description", ""),
+                          body if isinstance(body, str) else str(body)])
+    new_text, violations = add_post_to_map(text, post["slug"], post_text)
+    if violations:
+        return "Slipstream standard: " + "; ".join(violations), {}
+    return None, {path: new_text}
+
+
 def run_brand(
     brand_key: str,
     *,
@@ -558,6 +591,14 @@ def run_brand(
 
     slug = post["slug"]
 
+    # Every new post joins the brand's Keep reading map in the same PR (fix 5).
+    # Before images, so a hold here buys nothing.
+    related_violation, related_files = _related_map_update(cfg, post, token)
+    if related_violation:
+        logger.warning("[slipstream] %s HELD: %s", brand_key, related_violation)
+        return {"ok": False, "held": True, "reason": "related_map",
+                "violations": [related_violation], "slug": slug}
+
     # Gate passed, so the post is going out: NOW it is worth paying for images.
     # (Shopify already generated them above, because it needs them to assemble.)
     if not images:
@@ -587,6 +628,7 @@ def run_brand(
     else:
         files = {f"{cfg['blog_dir']}/{slug}.mdx": payload,
                  f"{cfg['blog_dir']}/{slug}.social.md": _social_md(post)}
+        files.update(related_files)
     # tsx_post serves images from /img/ (rewritten in the block JSX + meta.hero);
     # every other format uses /blog/.
     img_prefix = "public/img" if fmt == "tsx_post" else "public/blog"

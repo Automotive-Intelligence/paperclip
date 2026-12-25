@@ -171,6 +171,7 @@ brands:
   autointelligence:
     repo: salesdroid/automotive-intelligence
     listen_player: src/components/blog/ListenToArticle.tsx   # Slipstream standard 2026-12-11; added in automotive-intelligence PR #84
+    related_map: src/data/related-posts.ts   # Slipstream standard 2026-12-25; every new post joins the Keep reading map (automotive-intelligence PR #82)
     # SLOWED 2026-10-26 (Michael): every brand weekly. Set to mwf for 3x/week.
     cadence: weekly
     vercel_project_id: prj_GwgqlMDuErlGKm2rsLGPGOn2ve51
@@ -184,6 +185,7 @@ brands:
     queue_path: automation/content-queue.md
   aiphoneguy:
     repo: salesdroid/ai-phone-guy-site
+    related_map: src/data/related-posts.ts   # Slipstream standard 2026-12-25; the file lands with ai-phone-guy-site PR #63 (held until then)
     # SLOWED 2026-10-26 (Michael): every brand weekly. Set to mwf for 3x/week.
     cadence: weekly
     vercel_project_id: prj_Q26URPlYmK1PFY57BSjTFtUJNLko
