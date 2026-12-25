@@ -7948,18 +7948,55 @@ async def marketing_content_webhook(payload: dict, request: Request):
     }
 
 
+# ---- Inbound webhook auth ----
+# These routes accept a request only when their secret is configured and the request carries it. With no secret
+# configured, every request gets 401. The check runs before the body is read and before any handler runs.
+_WEBHOOK_SECRETS = {
+    "/webhooks/zernio": ("ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
+    "/concierge/zernio": ("CONCIERGE_ZERNIO_WEBHOOK_SECRET", "X-Zernio-Secret"),
+    "/concierge/chatwoot": ("CONCIERGE_CHATWOOT_WEBHOOK_SECRET", "X-Concierge-Secret"),
+}
+
+
+def _webhook_secret_ok(request: Request, route: str) -> bool:
+    env_name, header = _WEBHOOK_SECRETS[route]
+    expected = (os.getenv(env_name) or "").strip()
+    sent = (request.headers.get(header) or "").strip()
+    if not expected or not sent:
+        return False
+    return hmac.compare_digest(sent.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _webhook_refused(route: str) -> JSONResponse:
+    logging.warning("[webhook_auth] refused %s", route)
+    return JSONResponse(status_code=401, content={"status": "unauthorized"})
+
+
+async def _webhook_json(request: Request) -> Optional[Dict[str, Any]]:
+    """The body, read only after the secret check passed. None when it is not a JSON object."""
+    raw = await request.body()
+    if not raw.strip():
+        return {}
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
 @app.post("/webhooks/zernio")
-async def zernio_events_webhook(payload: dict, request: Request):
+async def zernio_events_webhook(request: Request):
     """Inbound from Zernio: post.published / post.failed events. We use
     Zernio's webhooks instead of polling for post status.
 
-    Auth: shared secret in X-Zernio-Secret (env ZERNIO_WEBHOOK_SECRET).
+    Auth: shared secret in X-Zernio-Secret (env ZERNIO_WEBHOOK_SECRET). With no
+    secret configured, every request gets 401.
     """
-    secret = os.getenv("ZERNIO_WEBHOOK_SECRET", "").strip()
-    sent = (request.headers.get("X-Zernio-Secret") or "").strip()
-    if secret and sent != secret:
-        logging.warning("[zernio_events_webhook] auth failed")
-        return JSONResponse(status_code=401, content={"status": "unauthorized"})
+    if not _webhook_secret_ok(request, "/webhooks/zernio"):
+        return _webhook_refused("/webhooks/zernio")
+    payload = await _webhook_json(request)
+    if payload is None:
+        return JSONResponse(status_code=400, content={"status": "bad_request"})
 
     event = (payload.get("event") or payload.get("type") or "").strip().lower()
     data = payload.get("data") or payload
@@ -10904,8 +10941,14 @@ async def admin_flag_respond_now(
 
 
 @app.post("/concierge/zernio")
-async def concierge_zernio(payload: Optional[Dict[str, Any]] = Body(default=None)):
-    """Zernio inbox message.received webhook -> Concierge brain (deliverable 152)."""
+async def concierge_zernio(request: Request):
+    """Zernio inbox message.received webhook -> Concierge brain (deliverable 152).
+    Auth: X-Zernio-Secret (env CONCIERGE_ZERNIO_WEBHOOK_SECRET)."""
+    if not _webhook_secret_ok(request, "/concierge/zernio"):
+        return _webhook_refused("/concierge/zernio")
+    payload = await _webhook_json(request)
+    if payload is None:
+        return JSONResponse(status_code=400, content={"status": "bad_request"})
     from services.concierge import handle_zernio
     try:
         return handle_zernio(payload or {})
@@ -10915,8 +10958,14 @@ async def concierge_zernio(payload: Optional[Dict[str, Any]] = Body(default=None
 
 
 @app.post("/concierge/chatwoot")
-async def concierge_chatwoot(payload: Optional[Dict[str, Any]] = Body(default=None)):
-    """Agent Bot webhook for the Concierge (deliverable 152). Shadow-mode default."""
+async def concierge_chatwoot(request: Request):
+    """Agent Bot webhook for the Concierge (deliverable 152). Shadow-mode default.
+    Auth: X-Concierge-Secret (env CONCIERGE_CHATWOOT_WEBHOOK_SECRET)."""
+    if not _webhook_secret_ok(request, "/concierge/chatwoot"):
+        return _webhook_refused("/concierge/chatwoot")
+    payload = await _webhook_json(request)
+    if payload is None:
+        return JSONResponse(status_code=400, content={"status": "bad_request"})
     from services.concierge import handle_webhook
     try:
         return handle_webhook(payload or {})
