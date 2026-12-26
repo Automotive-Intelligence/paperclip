@@ -894,7 +894,8 @@ def test_the_shipped_settings():
     cfg = G._config()
     assert "agent_driveway" not in G.BRAND_PICTURES
     # ai_phone_guy: back on 2026-12-20 on Michael's words "yes, turn the ai phone guy back on".
-    on = ["automotive_intelligence", "ai_phone_guy", "worship_digital"]
+    # equity_pulse: added 2026-12-21 on Michael's words "now get equity pulse a posting road".
+    on = ["automotive_intelligence", "ai_phone_guy", "worship_digital", "equity_pulse"]
     assert [k for k, v in cfg.items() if v.get("enabled")] == on
     for k in on:
         assert cfg[k]["business_key"] == G.BRAND_PICTURES[k] and G.allowed_links(cfg[k])
@@ -1020,3 +1021,42 @@ def test_the_reviewer_asks_about_brand_safety(world):
     path = post()
     R.run_gate_tick(H.NOW)
     assert state(path) == "returned" and world.z.writes() == []
+
+
+# --------------------------------------------------------------------------- Equity Pulse (added 2026-12-21)
+def test_equity_pulse_is_set_up_to_post_on_its_own_pages_with_its_own_pictures():
+    from tools.fal_assets import BRAND_COLLECTIONS
+    from tools.image_gen import BRAND_PROMPT_STYLES
+    cfg = G._config()["equity_pulse"]
+    assert cfg["zernio_profile"] == "Equity Pulse" and cfg["display_name"] == "Equity Pulse"
+    assert cfg["business_key"] == G.BRAND_PICTURES["equity_pulse"] == "equitypulse"
+    assert BRAND_COLLECTIONS["equitypulse"] == "EP approved references"
+    assert BRAND_COLLECTIONS["equitypulse"] not in {v for k, v in BRAND_COLLECTIONS.items()
+                                                    if k not in ("ep", "equitypulse")}
+    assert "equitypulse" in BRAND_PROMPT_STYLES
+    assert cfg["platforms"] == ["facebook", "instagram", "x"]      # the connected text pages
+    assert cfg["approved_facts"] == [] and str(cfg.get("social_mode") or "zernio") == "zernio"
+
+
+@pytest.mark.parametrize("text,problem", [
+    ("Your car is an asset. Know what it's worth against what you owe.\n\n"
+     "See your range, free: https://getequitypulse.com", None),
+    ("What does underwater mean? https://getequitypulse.com/learn", None),
+    ("Nearly 3 in 10 trade-ins are underwater by $6,884.", "figure"),
+    ("Get your number at https://getequitypulse.com/signup-now", "approved link"),
+    ("Ask The AI Phone Guy.", "another brand"),
+])
+def test_equity_pulse_words_meet_the_same_fixed_rules(text, problem):
+    cfg = G._config()["equity_pulse"]
+    found = G.text_problems("equity_pulse", cfg, "facebook", text)
+    assert (found == []) if problem is None else any(problem in f for f in found), found
+
+
+def test_equity_pulse_pictures_are_not_graded_as_daylight():
+    # Iris, 2026-12-21: the default "neutral daylight" suffix turned navy dusk frames beige,
+    # and interiors failed twice on numerals and emblems.
+    from tools import fal_image, image_gen
+    ep = fal_image.QUALITY_SUFFIX_BY_BRAND["equitypulse"]
+    assert "daylight" not in ep.lower() and "navy" in ep.lower()
+    assert "Never a car interior" in image_gen.BRAND_PROMPT_STYLES["equitypulse"]
+    assert "daylight" in fal_image.QUALITY_SUFFIX.lower()  # other brands unchanged

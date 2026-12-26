@@ -117,6 +117,27 @@ brands:
     allowed_ctas:
       - "see the build at https://buildagentempire.com/10-agents"
       - "read the field notes at https://buildagentempire.com/blog"
+  equity_pulse:
+    # ADDED 2026-12-21 (Michael, in the VP of Marketing chat: "now get equity pulse a
+    # posting road"; Dec 20: Equity Pulse is not to sit parked). Organic only, $0 paid.
+    # Still pictures on the three text platforms the brand has connected. TikTok and
+    # YouTube are video and stay with the EP clip pipeline (eyeglass format).
+    # TRUTH RULE: the site promises "one honest email a month", and the Klaviyo flows
+    # that send it have been off since Nov 23. So no post may promise the monthly
+    # email or statement until they are sending again. The two links below are true
+    # today: the free value range (VIN + miles + ZIP, no signup) and the /learn guides.
+    display_name: "Equity Pulse"
+    business_key: equitypulse
+    zernio_profile: "Equity Pulse"
+    enabled: true
+    posts_per_run: 3   # Mon/Wed/Fri
+    platforms: ["facebook", "instagram", "x"]
+    voice: "insider-translator for car owners with a loan or lease; asset lens (your car is an asset, track what it's worth against what you owe); attacks opacity, never dealers; plain English; ranges, never false precision; never retail or shopping copy; never 'pre-approved' or any promise of an offer; never promise a monthly email or statement"
+    themes_note: "what car equity is, underwater loans, how miles and condition move a car's value, knowing your number before a trade. PICTURE: dark navy canvas (#060D1B, never pure black) with ONE emerald accent (#10B981); lifestyle car photography ONLY: an ordinary car with its owner's world at dusk or night (driveway, quiet street, a close detail frame; never a car interior, never a luxury or status car), with calm dark space in the frame. Never abstract tech wallpaper, neon lines, rings or HUD shapes. NO text, NO numbers, NO charts or dashboards drawn in the picture, NO phone or app screens, NO car-on-white cutouts, NO lead-gen blue, NO red accent, NO people's faces, NO recognizable car-maker badge."
+    allowed_ctas:
+      - "see your car's value range in about 30 seconds, free, at https://getequitypulse.com"
+      - "read the plain-English guides at https://getequitypulse.com/learn"
+    approved_facts: []
   agent_driveway:
     # SCHEDULED 2026-12-06 (Michael, Decision 4): Agent Driveway rides the Automotive
     # Intelligence Zernio profile and its LinkedIn, as a product of Automotive

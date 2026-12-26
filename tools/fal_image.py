@@ -38,6 +38,17 @@ QUALITY_SUFFIX = (
 )
 
 
+# Brands whose approved look is NOT daylight. The default suffix's "neutral daylight
+# white balance" turned Equity Pulse's navy dusk frames beige (Iris, 2026-12-21).
+QUALITY_SUFFIX_BY_BRAND = {
+    "equitypulse": (
+        " Full bleed, edge to edge, no border or mat. Cool blue-hour white balance, "
+        "shadows held in deep navy with visible detail, never crushed to black. "
+        "True photographic texture, sharp focus."
+    ),
+}
+
+
 def fal_image_ready() -> bool:
     """True if fal.ai is configured for image generation."""
     return bool(os.getenv("FAL_KEY", "").strip())
@@ -74,7 +85,9 @@ def generate_nano_banana_image(
         return "FAL_KEY not configured. Set it in Doppler (paperclip/prd)."
 
     brand_prefix = BRAND_PROMPT_STYLES.get(business_key, "")
-    full_prompt = f"{brand_prefix}{prompt}".strip() + QUALITY_SUFFIX
+    full_prompt = f"{brand_prefix}{prompt}".strip() + QUALITY_SUFFIX_BY_BRAND.get(
+        business_key, QUALITY_SUFFIX
+    )
 
     ar = aspect_ratio or PLATFORM_ASPECT_RATIOS.get(
         platform.lower(), PLATFORM_ASPECT_RATIOS["default"]
