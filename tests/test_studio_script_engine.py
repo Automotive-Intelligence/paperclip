@@ -96,8 +96,9 @@ def test_generate_asks_the_model_for_live_brands_only():
 
     with mock.patch.object(se, "llm_json", side_effect=fake):
         vids = se.generate_videos(["missed call math"])
-    assert len(vids) == len(calls) == 4
-    assert sum('Equity Pulse' in c.split('Angles already shot')[0] for c in calls) == 1
+    # Equity Pulse is PAUSED (Michael, Dec 25 2026), so three live brands.
+    assert len(vids) == len(calls) == 3
+    assert sum('Equity Pulse' in c.split('Angles already shot')[0] for c in calls) == 0
     for c in calls:
         assert not se._STOPPED_BRAND_RE.search(c), c
 
@@ -247,6 +248,7 @@ def test_equity_pulse_has_real_destinations_even_before_the_config_lands():
     assert pages and all(u.startswith("https://getequitypulse.com/") for u in pages)
 
 
+@mock.patch.object(se, "_PAUSED", {})   # EP's own rules, as they apply once unpaused
 def test_gate_catches_equity_pulse_banned_language():
     for line in ("You are pre-approved today.", "A guaranteed number.",
                  "We never sell your information."):
@@ -262,3 +264,88 @@ def test_already_shot_equity_pulse_angle_is_a_title_overlap():
     v = _video(brand="Equity Pulse", title="Rolling the Gap")
     out = se.gate_videos([v], se._SHOT_ELSEWHERE)
     assert any("overlaps existing script" in x for x in out)
+
+
+# ---------------------------------------------------------------- paused brands
+def _brand_echo(calls):
+    """Fake model: one clean video labelled with the brand the prompt asked for."""
+    def fake(system, user, **k):
+        head = user.split("Angles already shot")[0]
+        calls.append(head)
+        name = head.split("Write ONE script for ", 1)[1].split(" for this week", 1)[0]
+        return {"videos": [_video(brand=name, title=f"{name} fresh angle")]}
+    return fake
+
+
+def test_equity_pulse_is_paused_by_michael_dec_25():
+    assert "ep" in se._PAUSED and "HeyCatch" in se._PAUSED["ep"]
+    # The EP entry and its rules stay put; unpausing is deleting one dict entry.
+    ep = [b for b in se._BRANDS if b["key"] == "ep"]
+    assert ep and "ASSET LENS ONLY" in ep[0]["voice"]
+    assert [b["key"] for b in se._live_brands()] == ["avi", "aipg", "wd"]
+
+
+def test_paused_equity_pulse_gets_no_script_and_other_brands_still_generate():
+    calls = []
+    with mock.patch.object(se, "llm_json", side_effect=_brand_echo(calls)):
+        vids = se.generate_videos(["missed call math"])
+    assert [v["brand"] for v in vids] == ["AvI", "AIPG", "WD"]
+    assert not any("Equity Pulse" in c or "getequitypulse" in c for c in calls)
+
+
+def test_paused_brand_keeps_other_brands_stage_rotation():
+    """EP was last in _BRANDS, so pausing it must not shift the AWARENESS /
+    CONVERSION stage the other brands are assigned this week."""
+    with mock.patch.object(se, "_PAUSED", {}):
+        full = []
+        with mock.patch.object(se, "llm_json", side_effect=_brand_echo(full)):
+            se.generate_videos([])
+    live = []
+    with mock.patch.object(se, "llm_json", side_effect=_brand_echo(live)):
+        se.generate_videos([])
+    stage = lambda c: c.split("STAGE (assigned, do not change): ", 1)[1].split(".", 1)[0]
+    assert [stage(c) for c in live] == [stage(c) for c in full[:3]]
+
+
+def test_unpausing_is_one_dict_entry():
+    calls = []
+    with mock.patch.object(se, "_PAUSED", {}), \
+         mock.patch.object(se, "llm_json", side_effect=_brand_echo(calls)):
+        vids = se.generate_videos([])
+    assert [v["brand"] for v in vids] == ["AvI", "AIPG", "WD", "Equity Pulse"]
+
+
+def test_gate_rejects_a_script_for_a_paused_brand():
+    for brand in ("ep", "EP", "Equity Pulse", "EQUITY PULSE"):
+        out = se.gate_videos([_video(brand=brand)], [])
+        assert any("paused brand 'ep'" in x for x in out), brand
+    for brand in ("avi", "AIPG", "WD", "Worship Digital"):
+        assert not any("paused brand" in x for x in se.gate_videos([_video(brand=brand)], []))
+    with mock.patch.object(se, "_PAUSED", {}):
+        assert not any("paused brand" in x
+                       for x in se.gate_videos([_video(brand="Equity Pulse")], []))
+
+
+def test_sunday_run_with_ep_paused_commits_and_emails_no_ep_script(monkeypatch):
+    """The real Sunday path (not a dry run): the committed sheet and the email
+    carry AvI, AIPG and WD, and nothing for Equity Pulse."""
+    from services import studio_social_engine
+    monkeypatch.setenv("SLIPSTREAM_GH_TOKEN", "tok")
+    calls, sent, committed = [], {}, {}
+    with mock.patch.object(se, "fetch_repo_file", return_value=None), \
+         mock.patch.object(se, "list_existing_titles", return_value=["old angle"]), \
+         mock.patch.object(se, "llm_json", side_effect=_brand_echo(calls)), \
+         mock.patch.object(studio_social_engine, "_commit_files_to_main",
+                           side_effect=lambda files, msg, tok: committed.update(files)), \
+         mock.patch.object(se, "send_scripts_email",
+                           side_effect=lambda s, b, **k: sent.update(subject=s, body=b) or True):
+        r = se.run(dry_run=False, today=date(2026, 12, 25))
+    assert r["ok"] and r["source"] == "generated" and r["videos"] == 3
+    assert "(3 videos)" in sent["subject"]
+    (sheet,) = committed.values()
+    assert sheet == sent["body"]
+    for body in (sheet, sent["body"]):
+        assert "EQUITY PULSE" not in body and "getequitypulse" not in body
+        for brand in ("AVI", "AIPG", "WD"):
+            assert f". {brand} · " in body
+    assert len(calls) == 3
