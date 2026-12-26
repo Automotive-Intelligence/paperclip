@@ -61,14 +61,14 @@ brands:
       - "run the free AI Reality Check at https://automotiveintelligence.io/ai-reality-check"
     approved_facts: []
   ai_phone_guy:
-    # OFF 2026-12-15 (TP ruling 11, Studio Social approval gate): AI Phone Guy was
-    # CUT on Dec 10 (Dan Martell foundation: one offer, Agent Driveway). Its social
-    # posting stops here, in the same merge as the gate. Turning it back on is
-    # Michael's yes.
+    # BACK ON 2026-12-20 (Michael, in the VP of Marketing chat: "AI Phone Guy, yeah,
+    # it's 482. Keep it moving forward."). The brand is open at $482 a month, so the
+    # Dec 10 cut and the Dec 15 switch-off (TP ruling 11) no longer hold. Posts are
+    # still released only by the automatic rules in services/social_gate_rules.py.
     display_name: "The AI Phone Guy"
     business_key: aiphoneguy
     zernio_profile: "AI Phone Guy"
-    enabled: false
+    enabled: true
     posts_per_run: 7   # daily Mon-Sun
     platforms: ["facebook", "instagram"]   # only FB+IG connected (live check confirms)
     voice: "plainspoken, trade-savvy, anti-hype, for home-service owners (HVAC, plumbing, electrical)"
