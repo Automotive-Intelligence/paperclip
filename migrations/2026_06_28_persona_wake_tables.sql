@@ -34,9 +34,13 @@ CREATE TABLE IF NOT EXISTS owner_brief_queue (
     shipped_items   JSONB,           -- what GREEN-shipped this window
     kpi_movers      JSONB,           -- top 3 deltas vs last cycle
     ts_added        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    ts_sent         TIMESTAMPTZ,
-    UNIQUE (persona, brief_window, ((ts_added AT TIME ZONE 'UTC')::date))
+    ts_sent         TIMESTAMPTZ
 );
+-- One contribution per persona per window per UTC day. Postgres rejects an
+-- expression inside a table-level UNIQUE constraint, so this is a unique
+-- expression index. persona_wake.py's ON CONFLICT target infers it.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_owner_brief_queue_persona_window_day
+    ON owner_brief_queue (persona, brief_window, ((ts_added AT TIME ZONE 'UTC')::date));
 CREATE INDEX IF NOT EXISTS ix_owner_brief_queue_unsent
     ON owner_brief_queue (brief_window, ts_added DESC)
     WHERE ts_sent IS NULL;
