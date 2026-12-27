@@ -330,8 +330,11 @@ def test_every_owned_brand_is_weekly_and_the_client_is_untouched():
     # 2026-11-13 (Michael): HOLD. An audit found invented numbers, dead source links
     # and false product claims in engine posts, so nothing is written or published
     # until the fact-check + editor gate exists. Flip these back with that gate.
-    for k in ("worshipdigital", "autointelligence", "aiphoneguy"):
+    for k in ("worshipdigital", "aiphoneguy"):
         assert b[k]["enabled"] is False, f"{k} is on hold until the fact-check gate ships"
+    # 2026-12-27 (Michael): "turn Slipstream back on for AvI". The fact-check +
+    # editor gate (#320) is live, so AvI is the first owned brand back on.
+    assert b["autointelligence"]["enabled"] is True, "AvI is back on (2026-12-27)"
     for k in ("bookd", "agentempire"):
         assert b[k]["enabled"] is False, f"{k} is retired (2026-11-09)"
     assert "cadence" not in b["paperandpurpose"] or b["paperandpurpose"]["cadence"] == "mwf"
