@@ -176,7 +176,7 @@ brands:
     cadence: weekly
     vercel_project_id: prj_GwgqlMDuErlGKm2rsLGPGOn2ve51
     domain: automotiveintelligence.io
-    enabled: false   # HOLD 2026-11-13 (Michael): nothing is written or published until the fact-check + editor gate is built. Flip back to true with that gate.
+    enabled: true    # BACK ON 2026-12-27 (Michael: "turn Slipstream back on for AvI"). The fact-check + editor gate (#320) runs before any image or PR. Was HOLD 2026-11-13.
     blog_dir: src/content/blog
     business_key: autointelligence
     voice: "restrained, diagnostic, anti-hype, operator-grounded"
