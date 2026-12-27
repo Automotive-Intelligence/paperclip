@@ -14,6 +14,7 @@ never opens a PR, never auto-merges and never fires social.
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import os
 import re
@@ -462,14 +463,16 @@ def _listen_player_violation(cfg: Dict[str, Any], token: str, http=None) -> Opti
 def _related_map_update(cfg: Dict[str, Any], post: Dict[str, Any], token: str,
                         http=None) -> tuple:
     """Slipstream standard (blog baseline 2026-12-07, fix 5): a repo brand that
-    publishes MDX files keeps a curated "Keep reading" map (`related_map:` in
-    config), and every new post joins it in the SAME PR, so no post ships as an
-    orphan. Returns (violation_or_None, {path: new_map_text}). Runs after the
-    content gate and before any image is bought, so a hold costs nothing.
+    publishes MDX files or a posts.ts array keeps a curated "Keep reading" map
+    (`related_map:` in config), and every new post joins it in the SAME PR, so
+    no post ships as an orphan. Returns (violation_or_None, {path: new_map_text}).
+    Runs after the content gate and before any image is bought, so a hold costs
+    nothing.
 
-    WD (ts_posts_array), Book'd (tsx_post) and storefront brands link inline
-    and are not checked here."""
-    if cfg.get("format", "mdx") != "mdx" or not cfg.get("repo"):
+    WD (ts_posts_array) joined 2026-12-26: 34 of its 39 posts had no inbound
+    post link (worship-digital PR #51). Book'd (tsx_post) and storefront brands
+    are not checked here."""
+    if cfg.get("format", "mdx") not in ("mdx", "ts_posts_array") or not cfg.get("repo"):
         return None, {}
     path = cfg.get("related_map")
     if not path:
@@ -482,9 +485,11 @@ def _related_map_update(cfg: Dict[str, Any], post: Dict[str, Any], token: str,
         text = base64.b64decode(resp["content"]).decode("utf-8")
     except Exception as e:
         return f"Slipstream standard: related map {path} unreadable on {cfg['repo']}@{base}: {e}", {}
-    body = post.get("body_mdx") or post.get("body") or ""
+    # MDX posts carry body_mdx; WD posts carry a list of blocks. Either way the
+    # scorer only needs the words.
+    body = post.get("body_mdx") or post.get("body") or post.get("blocks") or ""
     post_text = " ".join([post.get("title", ""), post.get("description", ""),
-                          body if isinstance(body, str) else str(body)])
+                          body if isinstance(body, str) else json.dumps(body)])
     new_text, violations = add_post_to_map(text, post["slug"], post_text)
     if violations:
         return "Slipstream standard: " + "; ".join(violations), {}
@@ -628,7 +633,8 @@ def run_brand(
     else:
         files = {f"{cfg['blog_dir']}/{slug}.mdx": payload,
                  f"{cfg['blog_dir']}/{slug}.social.md": _social_md(post)}
-        files.update(related_files)
+    # The Keep reading map edit rides in the same PR for every format that has one.
+    files.update(related_files)
     # tsx_post serves images from /img/ (rewritten in the block JSX + meta.hero);
     # every other format uses /blog/.
     img_prefix = "public/img" if fmt == "tsx_post" else "public/blog"
