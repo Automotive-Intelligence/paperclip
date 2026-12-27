@@ -230,6 +230,7 @@ brands:
     # weekly = Mondays only. Set back to mwf to restore 3x/week.
     cadence: weekly
     repo: salesdroid/worship-digital        # NOTE: worship-digital, NOT worship-digital-site
+    related_map: src/data/related-posts.ts   # Slipstream standard 2026-12-26; the file lands with worship-digital PR #51 (posts are held until then)
     listen_player: src/components/blog/ListenToArticle.tsx   # Slipstream standard 2026-12-11; added in worship-digital PR #48
     vercel_project_id: prj_6IuzlVBshSxrAeIny3Q6CiJJxSm5   # unused while auto_merge:false, wired for when it flips
     domain: worshipdigital.co

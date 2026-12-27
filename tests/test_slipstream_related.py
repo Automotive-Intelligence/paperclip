@@ -114,11 +114,26 @@ def test_missing_map_file_is_held():
     assert v and "unreadable" in v and files == {}
 
 
-def test_non_mdx_brands_are_not_checked():
+def test_brands_without_a_map_format_are_not_checked():
     def http(*a, **k):
         raise AssertionError("must not call GitHub")
-    for fmt in ("ts_posts_array", "tsx_post", "shopify_article"):
+    for fmt in ("tsx_post", "shopify_article"):
         assert real_update({**_CFG, "format": fmt}, _POST, "tok", http=http) == (None, {})
+
+
+def test_wd_posts_array_brand_joins_the_map_from_its_blocks():
+    """WD posts carry `body` as a list of blocks, not MDX; the scorer reads the words."""
+    wd_post = {k: v for k, v in _POST.items() if k not in ("body_mdx", "body")}
+    wd_post["body"] = [{"type": "p", "text": _TEXT}, {"type": "h2", "text": "Service lane equity"}]
+    v, files = real_update({**_CFG, "format": "ts_posts_array"}, wd_post, "tok", http=_http_map)
+    assert v is None
+    assert wd_post["slug"] in parse_map(files["src/data/related-posts.ts"])
+
+
+def test_wd_posts_array_brand_without_related_map_is_held():
+    cfg = {k: val for k, val in _CFG.items() if k != "related_map"}
+    v, files = real_update({**cfg, "format": "ts_posts_array"}, _POST, "tok", http=_http_map)
+    assert v and "no related_map configured" in v and files == {}
 
 
 def test_run_brand_holds_before_images_and_pr():
@@ -137,8 +152,8 @@ def test_run_brand_holds_before_images_and_pr():
 
 
 def test_every_enabled_mdx_brand_names_a_related_map():
-    """Config guard: no MDX repo brand can be switched on without a related_map."""
+    """Config guard: no MDX or posts-array repo brand can be switched on without a related_map."""
     full = se._load_cfg()
     for key, cfg in (full.get("brands") or {}).items():
-        if cfg.get("enabled") and cfg.get("repo") and cfg.get("format", "mdx") == "mdx":
+        if cfg.get("enabled") and cfg.get("repo") and cfg.get("format", "mdx") in ("mdx", "ts_posts_array"):
             assert cfg.get("related_map"), f"{key} is enabled without related_map"
