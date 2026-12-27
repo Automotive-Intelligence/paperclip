@@ -3,7 +3,7 @@
 Deregister-only: every job below stays defined in app.py (code untouched, on-demand
 admin routes still work). At boot, after all jobs register and before the scheduler
 starts, `apply_cuts(scheduler)` removes these ids from the running scheduler, so
-they never fire. The weekly stack inventory then shows them gone.
+they never fire. The live Pit Wall /inventory page then shows them gone.
 
 Cut 1, the persona crew. Reason on the record: revenue path paused since
 2026-10-24, zero proven output, and the source of October's OpenRouter cost
@@ -63,6 +63,11 @@ ENGINE_CUTS = {
     "tp_daily_railway": ("TP_DAILY_ENABLED",
                          "TP Daily cut: watches Instantly, which returns 402 on all four "
                          "brands; rebuild against the new tool if outbound returns"),
+    # 2026-12-26, Michael (layoff pass CUT 4, via Mikey/CTO)
+    "stack_inventory_weekly": ("STACK_INVENTORY_ENABLED",
+                               "Stack Inventory weekly commit cut (Dec 26 layoff pass, "
+                               "Michael's CUT): nothing reads stack_inventory.md; the Pit "
+                               "Wall /inventory page builds live via snapshot()"),
 }
 
 
