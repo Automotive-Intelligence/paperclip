@@ -233,6 +233,13 @@ _POST_SERVER = {"_id", "id", "__v", "userId", "status", "createdAt", "updatedAt"
 # Z1b: post.metadata is read key by key. Only these two booleans are ignored; any
 # other non-empty key raises (metadata.slot and metadata.brand included).
 _METADATA_SERVER = {"usageCounted", "usageRefunded"}
+# Zernio began setting post.metadata.approvalRequestedBy on requiresApproval posts
+# (first seen Dec 27, 2026, on every pending_approval post of the first auto-post
+# batch). It is the Zernio user id of the account that asked for approval: a
+# 24-hex id, server-set, never published. It is ignored only in that shape;
+# anything else under that key still raises (Z1b).
+_METADATA_ID = {"approvalRequestedBy"}
+_OBJECT_ID = re.compile(r"^[0-9a-f]{24}$")
 # Z1b: post.recycling. gapFreq is ignored only while enabled is false or absent.
 _RECYCLING_IDLE = {"gapFreq"}
 # Z1b: never ignored. Each raises when non-empty (false counts as empty). These
@@ -265,13 +272,16 @@ def _empty(v: Any) -> bool:
 
 def _refuse_metadata(v: Any) -> None:
     """Z1b: post.metadata may carry only usageCounted and usageRefunded, as
-    booleans. Any other non-empty key, or a non-object, raises."""
+    booleans, and approvalRequestedBy as a 24-hex Zernio user id. Any other
+    non-empty key or shape, or a non-object, raises."""
     if _empty(v):
         return
     if not isinstance(v, dict):
         raise FingerprintError("Zernio's copy carries post.metadata that isn't an object (Z1)")
     for k, x in v.items():
         if k in _METADATA_SERVER and isinstance(x, bool):
+            continue
+        if k in _METADATA_ID and isinstance(x, str) and _OBJECT_ID.match(x):
             continue
         if _empty(x):
             continue

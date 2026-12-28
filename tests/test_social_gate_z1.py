@@ -198,3 +198,33 @@ def test_z1b_no_must_be_empty_field_is_allow_listed():
 def test_z1b_metadata_and_recycling_allow_only_the_ruled_keys(field, value):
     with pytest.raises(F.FingerprintError, match="Z1"):
         F.zernio_body_from_post(_post(**{field: value}))
+
+
+# --------------------------------------------------------------------------- Z1b approvalRequestedBy (Dec 27, 2026)
+# Zernio began setting post.metadata.approvalRequestedBy on every pending_approval post
+# of the first auto-post batch, and the gate refused all of them as unproven. It is a
+# server-set 24-hex user id; ignored in that shape only.
+ARB = "69c8a44fb1f41d9da07b5b4a"
+
+
+def test_z1b_approval_requested_by_id_stays_proven():
+    plain = F.zernio_body_from_post(_post())
+    post = _post(metadata={"usageCounted": True, "approvalRequestedBy": ARB})
+    assert F.zernio_body_from_post(post) == plain
+
+
+@pytest.mark.parametrize("value", ["Michael", "69C8A44FB1F41D9DA07B5B4A", ARB + "0",
+                                   {"_id": ARB}, ["x"], 7, True])
+def test_z1b_approval_requested_by_any_other_shape_raises(value):
+    with pytest.raises(F.FingerprintError, match=r"post\.metadata\.approvalRequestedBy"):
+        F.zernio_body_from_post(_post(metadata={"usageCounted": True,
+                                                "approvalRequestedBy": value}))
+
+
+def test_z1b_approval_requested_by_copy_stays_proven_end_to_end(gate_fakes, zernio, key):
+    path, pid = _submitted(gate_fakes)
+    zernio.posts[pid].update(Z1B_POST_SERVER)
+    zernio.posts[pid]["metadata"] = {"usageCounted": True, "approvalRequestedBy": ARB}
+    zernio.posts[pid]["platforms"][0].update(Z1B_ENTRY_SERVER)
+    assert H.approve(key, H.ref_of(path))["released"] is True
+    assert C.run_checker(H.NOW)["pulled_back"] == []

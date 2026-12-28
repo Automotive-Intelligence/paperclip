@@ -28,6 +28,7 @@ import logging
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -84,21 +85,37 @@ def _gh_list(path: str) -> List[Dict[str, str]]:
             for e in (r.json() or []) if isinstance(e, dict)]
 
 
+# One write at a time from this process, and a 409 is tried again. GitHub answers 409
+# when main moved between the read and the write; on Dec 27, 2026 the weekly run and
+# the 5-minute tick wrote at the same moment and AvI's whole batch was held on it.
+_WRITE_LOCK = threading.Lock()
+_WRITE_TRIES = 4
+_WRITE_BACKOFF = (1.0, 2.0, 4.0)
+
+
 def _gh_write(path: str, raw: bytes, message: str) -> None:
     if not _token():
         # Fail closed and loud: a packet that can't be written must never read as drafted.
         raise RuntimeError("no GitHub token for avo-telemetry; packet NOT written")
     h = _headers()
-    cur = requests.get(f"{_API}/{TELEMETRY_REPO}/contents/{path}", headers=h,
-                       params={"ref": "main"}, timeout=30)
-    body: Dict[str, Any] = {"message": message, "branch": "main",
-                            "content": base64.b64encode(raw).decode("ascii")}
-    if cur.ok and isinstance(cur.json(), dict) and cur.json().get("sha"):
-        body["sha"] = cur.json()["sha"]
-    r = requests.put(f"{_API}/{TELEMETRY_REPO}/contents/{path}", headers=h, json=body,
-                     timeout=45)
-    if not r.ok:
-        raise RuntimeError(f"avo-telemetry write {path} failed: {r.status_code}")
+    with _WRITE_LOCK:
+        for attempt in range(_WRITE_TRIES):
+            # Read the current sha on every try: a 409 means it is stale.
+            cur = requests.get(f"{_API}/{TELEMETRY_REPO}/contents/{path}", headers=h,
+                               params={"ref": "main"}, timeout=30)
+            body: Dict[str, Any] = {"message": message, "branch": "main",
+                                    "content": base64.b64encode(raw).decode("ascii")}
+            if cur.ok and isinstance(cur.json(), dict) and cur.json().get("sha"):
+                body["sha"] = cur.json()["sha"]
+            r = requests.put(f"{_API}/{TELEMETRY_REPO}/contents/{path}", headers=h,
+                             json=body, timeout=45)
+            if r.ok:
+                return
+            if r.status_code != 409 or attempt == _WRITE_TRIES - 1:
+                break
+            logger.warning("[social-gate] avo-telemetry write %s got 409, trying again", path)
+            time.sleep(_WRITE_BACKOFF[min(attempt, len(_WRITE_BACKOFF) - 1)])
+    raise RuntimeError(f"avo-telemetry write {path} failed: {r.status_code}")
 
 
 # --------------------------------------------------------------------------- paths
