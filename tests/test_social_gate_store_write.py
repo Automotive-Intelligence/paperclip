@@ -12,6 +12,10 @@ class _Resp:
         self.status_code, self._js = code, js or {}
         self.ok = 200 <= code < 300
 
+    def raise_for_status(self):
+        if not self.ok:
+            raise RuntimeError(self.status_code)
+
     def json(self):
         return self._js
 
@@ -78,3 +82,91 @@ def test_no_token_still_fails_closed(monkeypatch, real_write):
     monkeypatch.delenv("SLIPSTREAM_GH_TOKEN", raising=False)
     with pytest.raises(RuntimeError, match="packet NOT written"):
         real_write("p.json", b"{}", "m")
+
+
+# --------------------------------------------------------------------------- read-modify-write (CTO, Dec 27)
+def test_an_expected_sha_write_sends_that_sha_without_reading_again(gh, real_write):
+    plan, puts, sleeps, shas = gh
+    shas += ["s9"]
+    plan += [201]
+    real_write("studio_packets/audit.jsonl", b"x", "m", expected_sha="s1")
+    assert puts == ["s1"]
+
+
+def test_a_409_on_an_expected_sha_whose_file_changed_is_never_overwritten(gh, real_write):
+    plan, puts, sleeps, shas = gh
+    shas += ["s2"]                     # the file is no longer s1
+    plan += [409, 201]
+    with pytest.raises(st.WriteConflict):
+        real_write("studio_packets/audit.jsonl", b"x", "m", expected_sha="s1")
+    assert puts == ["s1"]
+
+
+def test_a_409_on_an_expected_sha_that_still_matches_is_tried_again(gh, real_write):
+    plan, puts, sleeps, shas = gh
+    shas += ["s1"]                     # the file is unchanged: main moved elsewhere
+    plan += [409, 201]
+    real_write("studio_packets/audit.jsonl", b"x", "m", expected_sha="s1")
+    assert puts == ["s1", "s1"]
+
+
+def _slip_in(fake, path, change):
+    """The other writer changes `path` right after the next read of it."""
+    real = fake.read_sha
+    done = []
+
+    def read_sha(p):
+        out = real(p)
+        if p == path and not done:
+            done.append(1)
+            change()
+        return out
+    return read_sha
+
+
+def test_an_audit_line_written_in_between_is_kept_with_ours(gate_fakes, monkeypatch):
+    fake = gate_fakes
+    fake.files[st.AUDIT_PATH] = b'{"n": 1}\n'
+
+    def other():
+        fake.files[st.AUDIT_PATH] += b'{"n": "other"}\n'
+    monkeypatch.setattr(st, "_gh_read_sha", _slip_in(fake, st.AUDIT_PATH, other))
+    st.append_audit({"n": "ours"})
+    lines = fake.files[st.AUDIT_PATH].decode().splitlines()
+    assert lines == ['{"n": 1}', '{"n": "other"}', '{"n": "ours"}']
+
+
+def test_a_packet_change_written_in_between_is_kept_under_our_label(gate_fakes, monkeypatch):
+    import json
+    fake = gate_fakes
+    path = "studio_packets/b/2026-12-28/b-2026-12-28-p1-facebook.json"
+    fake.files[path] = json.dumps({"item_id": "x", "state": "drafted", "history": []}).encode()
+    li = st.LoadedItem.__new__(st.LoadedItem)
+    li.path, li.packet = path, json.loads(fake.files[path])
+
+    def other():
+        p = json.loads(fake.files[path])
+        p["zernio_post_id"] = "6b31"
+        fake.files[path] = json.dumps(p).encode()
+    monkeypatch.setattr(st, "_gh_read_sha", _slip_in(fake, path, other))
+    st.set_state(li, "submitted")
+    got = json.loads(fake.files[path])
+    assert got["zernio_post_id"] == "6b31" and got["state"] == "submitted"
+    assert [h["state"] for h in got["history"]] == ["submitted"]
+
+
+def test_read_sha_reads_the_bytes_of_exactly_that_sha(monkeypatch, _offline_social_gate):
+    real = _offline_social_gate.real_gh_read_sha
+    calls = []
+
+    def get(url, headers=None, params=None, timeout=None):
+        calls.append(url)
+        if url.endswith("/contents/a.json"):
+            return _Resp(200, {"sha": "abc123", "content": "ignored"})
+        if url.endswith("/git/blobs/abc123"):
+            r = _Resp(200); r.content = b"bytes-of-abc123"; r.raise_for_status = lambda: None
+            return r
+        return _Resp(404)
+    monkeypatch.setattr(st.requests, "get", get)
+    assert real("a.json") == (b"bytes-of-abc123", "abc123")
+    assert real("missing.json") == (None, None)

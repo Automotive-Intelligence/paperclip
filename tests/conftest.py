@@ -71,7 +71,20 @@ class FakeTelemetry:
     def read(self, path):
         return self.files.get(path)
 
-    def write(self, path, raw, message):
+    @staticmethod
+    def sha_of(data):
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+    def read_sha(self, path):
+        data = self.files.get(path)
+        return (None, None) if data is None else (data, self.sha_of(data))
+
+    def write(self, path, raw, message, expected_sha=None):
+        # Like GitHub: a write built on a sha that is no longer the file's conflicts.
+        if expected_sha is not None and (path not in self.files
+                                         or self.sha_of(self.files[path]) != expected_sha):
+            from services import social_gate_store as st
+            raise st.WriteConflict(f"{path} changed under us")
         self.files[path] = bytes(raw)
         self.writes.append(path)
 
@@ -108,7 +121,9 @@ def _offline_social_gate(monkeypatch):
         return
     fake = FakeTelemetry()
     fake.real_gh_write = st._gh_write
+    fake.real_gh_read_sha = st._gh_read_sha
     monkeypatch.setattr(st, "_gh_read", fake.read)
+    monkeypatch.setattr(st, "_gh_read_sha", fake.read_sha)
     monkeypatch.setattr(st, "_gh_list", fake.list)
     monkeypatch.setattr(st, "_gh_write", fake.write)
     # Tests of the passkey road run with the release rules off; tests of the rules

@@ -74,6 +74,25 @@ def _gh_read(path: str) -> Optional[bytes]:
     return r.content
 
 
+def _gh_read_sha(path: str) -> Tuple[Optional[bytes], Optional[str]]:
+    """Bytes of one file on main AND the blob sha those bytes are, or (None, None) if
+    it doesn't exist. The bytes are read by that sha, so the two always agree: a
+    write that sends this sha fails with GitHub's own 409 if anyone changed the file
+    since (read-modify-write without a lost update)."""
+    r = requests.get(f"{_API}/{TELEMETRY_REPO}/contents/{path}", headers=_headers(),
+                     params={"ref": "main"}, timeout=30)
+    if r.status_code == 404:
+        return None, None
+    r.raise_for_status()
+    sha = (r.json() or {}).get("sha")
+    if not sha:
+        raise RuntimeError(f"avo-telemetry read {path}: no sha")
+    b = requests.get(f"{_API}/{TELEMETRY_REPO}/git/blobs/{sha}", headers=_headers(raw=True),
+                     timeout=30)
+    b.raise_for_status()
+    return b.content, sha
+
+
 def _gh_list(path: str) -> List[Dict[str, str]]:
     r = requests.get(f"{_API}/{TELEMETRY_REPO}/contents/{path}", headers=_headers(),
                      params={"ref": "main"}, timeout=30)
@@ -95,25 +114,39 @@ _WRITE_TRIES = 4
 _WRITE_BACKOFF = (1.0, 2.0, 4.0)
 
 
-def _gh_write(path: str, raw: bytes, message: str) -> None:
+class WriteConflict(RuntimeError):
+    """The file changed since the sha the write was built on. Nothing was written."""
+
+
+_UNSET: Any = object()
+
+
+def _gh_write(path: str, raw: bytes, message: str, expected_sha: Any = _UNSET) -> None:
+    """Write one file on main. expected_sha: the blob sha the caller built raw from
+    (None = the caller saw no file). With it, a file changed since the caller's read
+    raises WriteConflict and is never overwritten. Without it, the sha is read here."""
     if not _token():
         # Fail closed and loud: a packet that can't be written must never read as drafted.
         raise RuntimeError("no GitHub token for avo-telemetry; packet NOT written")
     h = _headers()
-    first_sha: Any = ...
+    first_sha: Any = expected_sha
     with _WRITE_LOCK:
         for attempt in range(_WRITE_TRIES):
-            cur = requests.get(f"{_API}/{TELEMETRY_REPO}/contents/{path}", headers=h,
-                               params={"ref": "main"}, timeout=30)
-            sha = cur.json().get("sha") if cur.ok and isinstance(cur.json(), dict) else None
-            if first_sha is ...:
+            if attempt == 0 and expected_sha is not _UNSET:
+                sha = expected_sha
+            else:
+                cur = requests.get(f"{_API}/{TELEMETRY_REPO}/contents/{path}", headers=h,
+                                   params={"ref": "main"}, timeout=30)
+                sha = (cur.json().get("sha") if cur.ok and isinstance(cur.json(), dict)
+                       else None)
+            if first_sha is _UNSET:
                 first_sha = sha
             elif sha != first_sha:
-                # THIS file changed since our first read: another writer's change.
-                # Writing these bytes again would overwrite it (a lost update, e.g. an
-                # audit line). Fail loud instead; only a moved branch is tried again.
-                raise RuntimeError(f"avo-telemetry write {path} failed: 409 "
-                                   "(the file changed under us; not overwritten)")
+                # THIS file changed since the read the bytes were built on: another
+                # writer's change. Writing these bytes would overwrite it (a lost
+                # update, e.g. an audit line). Only a moved branch is tried again.
+                raise WriteConflict(f"avo-telemetry write {path} failed: 409 "
+                                    "(the file changed under us; not overwritten)")
             body: Dict[str, Any] = {"message": message, "branch": "main",
                                     "content": base64.b64encode(raw).decode("ascii")}
             if sha:
@@ -429,27 +462,48 @@ def set_state(loaded: LoadedItem, state: str, *, note: str = "",
     """Write the state label back. A label only: nothing reads it as authority."""
     if state not in STATES:
         raise PacketError(f"unknown state {state!r}")
-    raw = _gh_read(loaded.path)
-    packet = json.loads(raw.decode("utf-8")) if raw else dict(loaded.packet)
-    packet["state"] = state
-    if extra:
-        packet.update(extra)
     entry = {"state": state, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     if note:
         entry["note"] = note[:500]
-    packet.setdefault("history", []).append(entry)
-    _gh_write(loaded.path, _dump(packet), f"studio packet: {packet.get('item_id')} {state}")
-    loaded.packet = packet
+    for attempt in range(_WRITE_TRIES):
+        # Read, change, write against the sha just read: another writer's change to
+        # this packet in between makes the write conflict, and the label is applied
+        # again on top of it instead of overwriting it.
+        raw, sha = _gh_read_sha(loaded.path)
+        packet = json.loads(raw.decode("utf-8")) if raw else dict(loaded.packet)
+        packet["state"] = state
+        if extra:
+            packet.update(extra)
+        packet.setdefault("history", []).append(dict(entry))
+        try:
+            _gh_write(loaded.path, _dump(packet),
+                      f"studio packet: {packet.get('item_id')} {state}", expected_sha=sha)
+        except WriteConflict:
+            if attempt == _WRITE_TRIES - 1:
+                raise
+            continue
+        loaded.packet = packet
+        return
 
 
 def append_audit(line: Dict[str, Any]) -> None:
     """One line per approval to avo-telemetry, as an audit copy. Never read as
     authority. Best effort: a failed audit write never blocks the gate."""
     try:
-        raw = _gh_read(AUDIT_PATH) or b""
-        text = raw.decode("utf-8")
-        sep = "" if (not text or text.endswith("\n")) else "\n"
-        _gh_write(AUDIT_PATH, (text + sep + json.dumps(line, sort_keys=True) + "\n")
-                  .encode("utf-8"), "studio gate: approval audit line")
+        for attempt in range(_WRITE_TRIES):
+            # Append to exactly the bytes read: a line another writer added in
+            # between makes the write conflict, and this line is appended again
+            # after theirs. Both lines are kept.
+            raw, sha = _gh_read_sha(AUDIT_PATH)
+            text = (raw or b"").decode("utf-8")
+            sep = "" if (not text or text.endswith("\n")) else "\n"
+            try:
+                _gh_write(AUDIT_PATH, (text + sep + json.dumps(line, sort_keys=True) + "\n")
+                          .encode("utf-8"), "studio gate: approval audit line",
+                          expected_sha=sha)
+                return
+            except WriteConflict:
+                if attempt == _WRITE_TRIES - 1:
+                    raise
     except Exception as e:  # noqa: BLE001
         logger.warning("[social-gate] audit copy not written: %s", type(e).__name__)
