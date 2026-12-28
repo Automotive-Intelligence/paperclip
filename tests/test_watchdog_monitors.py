@@ -21,7 +21,8 @@ def test_fresh_tp_daily_no_anomaly():
         assert watchdog._check_monitor_freshness(_cfg(tp=30)) == []
 
 
-def test_stale_tp_daily_flags():
+def test_stale_tp_daily_flags_when_engine_re_enabled(monkeypatch):
+    monkeypatch.setenv("TP_DAILY_ENABLED", "1")  # tp_daily_railway re-enabled: check returns
     with mock.patch.object(watchdog, "_latest_dated_block", return_value="2026-07-15"), \
          mock.patch.object(watchdog, "_now_utc",
              return_value=watchdog.datetime(2026, 7, 20, tzinfo=watchdog.timezone.utc)):
@@ -71,3 +72,28 @@ def test_genuinely_missed_run_still_fires():
 
 def test_registered_in_checks():
     assert watchdog._check_monitor_freshness in watchdog._CHECKS
+
+
+def test_cut_engine_is_not_alarmed_on(monkeypatch):
+    """tp_daily_railway was cut 2026-12-06 (services/engine_cuts). With its flag unset,
+    its monitor is skipped: no monitor-stale anomaly, no fetch. growth_monitor, not
+    cut, is still checked."""
+    monkeypatch.delenv("TP_DAILY_ENABLED", raising=False)
+    with mock.patch.object(watchdog, "_latest_dated_block", return_value="2026-12-06") as seam, \
+         mock.patch.object(watchdog, "_now_utc",
+             return_value=watchdog.datetime(2026, 12, 28, 12, tzinfo=watchdog.timezone.utc)):
+        out = watchdog._check_monitor_freshness(_cfg(tp=30, gm=30))
+    fps = [a.fingerprint for a in out]
+    assert "monitor-stale-tp_daily" not in fps
+    assert "monitor-stale-growth_monitor" in fps
+    seam.assert_called_once_with(watchdog._MONITOR_BLOCKS["growth_monitor"][0],
+                                 watchdog._MONITOR_BLOCKS["growth_monitor"][1])
+
+
+def test_every_monitor_maps_to_a_real_scheduler_job():
+    import re
+    from pathlib import Path
+    app = (Path(__file__).resolve().parents[1] / "app.py").read_text()
+    assert set(watchdog._MONITOR_JOB_IDS) == set(watchdog._MONITOR_BLOCKS)
+    for job_id in watchdog._MONITOR_JOB_IDS.values():
+        assert re.search(rf'id="{job_id}"', app), job_id

@@ -75,6 +75,17 @@ def is_persona_crew(job_id: str) -> bool:
     return job_id in PERSONA_CREW_IDS or job_id.startswith(PERSONA_CREW_PREFIXES)
 
 
+def is_cut(job_id: str) -> bool:
+    """True when `job_id` is deregistered at boot by apply_cuts, i.e. it is cut and its
+    re-enable flag is not set to 1. The watchdog and auto-remediation read this so a
+    rail retired on purpose is neither alarmed on nor revived."""
+    if job_id in ENGINE_CUTS:
+        return (os.getenv(ENGINE_CUTS[job_id][0]) or "").strip() != "1"
+    if is_persona_crew(job_id):
+        return (os.getenv("PERSONA_CREW_ENABLED") or "").strip() != "1"
+    return False
+
+
 def apply_cuts(scheduler) -> List[str]:
     """Remove the persona crew from `scheduler`. Returns the removed ids."""
     if (os.getenv("PERSONA_CREW_ENABLED") or "").strip() == "1":

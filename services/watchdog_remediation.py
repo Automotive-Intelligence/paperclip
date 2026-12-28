@@ -75,9 +75,25 @@ _ACTIONS: Tuple[Tuple[str, str, Callable[[], str]], ...] = (
 )
 
 
+# Scheduler job id each action re-runs. An action whose job is cut per
+# services/engine_cuts (re-enable flag unset) is refused: remediation must never
+# revive an engine that was retired on purpose.
+_ACTION_JOB_IDS = {
+    "rerun-tp-daily": "tp_daily_railway",
+    "rerun-growth-monitor": "growth_monitor_railway",
+    "rerun-sonar-sweep": "sonar_inbox_hourly",
+    "rerun-inbox-janitor": "inbox_janitor_6h",
+    "rerun-dmarc-audit": "wd_dmarc_monitor_weekly",
+}
+
+
 def action_for(fingerprint: str) -> Optional[Tuple[str, Callable[[], str]]]:
+    from services.engine_cuts import is_cut
     for prefix, name, thunk in _ACTIONS:
         if fingerprint.startswith(prefix):
+            if is_cut(_ACTION_JOB_IDS.get(name, "")):
+                logger.info("[remediation] %s: '%s' refused, engine is cut", fingerprint, name)
+                return None
             return name, thunk
     return None
 
@@ -98,8 +114,24 @@ CREATE TABLE IF NOT EXISTS watchdog_remediations (
 """
 
 
+_table_ready = False
+
+
+def _ensure_table() -> None:
+    """Create the attempt log before the first read. Only the write path used to run
+    the DDL, but maybe_remediate reads first and skips the write when the read fails,
+    so on a fresh database the table was never created (production, Dec 2026:
+    'relation "watchdog_remediations" does not exist' on every sweep)."""
+    global _table_ready
+    if not _table_ready:
+        from services.database import execute_query
+        execute_query(_TABLE_SQL)
+        _table_ready = True
+
+
 def _last_attempt(fingerprint: str) -> Optional[datetime]:
     from services.database import fetch_all
+    _ensure_table()
     rows = fetch_all(
         "SELECT attempted_at FROM watchdog_remediations "
         "WHERE fingerprint = %s ORDER BY attempted_at DESC LIMIT 1",
@@ -109,7 +141,7 @@ def _last_attempt(fingerprint: str) -> Optional[datetime]:
 
 def _log_attempt(fingerprint: str, action: str, ok: bool, detail: str) -> None:
     from services.database import execute_query
-    execute_query(_TABLE_SQL)
+    _ensure_table()
     execute_query(
         "INSERT INTO watchdog_remediations (fingerprint, action, ok, detail) "
         "VALUES (%s, %s, %s, %s)",

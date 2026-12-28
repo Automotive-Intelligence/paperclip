@@ -475,6 +475,14 @@ _MONITOR_BLOCKS = {
                        re.compile(r"##\s*📈\s*Outbound monitor\s*[-—]+\s*(\d{4}-\d{2}-\d{2})"),
                        (18, 0)),
 }
+# Scheduler job id behind each monitor. A monitor whose job is cut per
+# services/engine_cuts (re-enable flag unset) is skipped: a rail retired on purpose
+# is not stale, and alarming on it is noise (tp_daily, cut 2026-12-06, raised
+# monitor-stale-tp_daily every sweep for three weeks).
+_MONITOR_JOB_IDS = {
+    "tp_daily": "tp_daily_railway",
+    "growth_monitor": "growth_monitor_railway",
+}
 
 
 def _latest_dated_block(path: str, pattern: "re.Pattern") -> Optional[str]:
@@ -508,12 +516,15 @@ def _check_monitor_freshness(cfg: Optional[dict] = None) -> List[Anomaly]:
     monitor (monitors.<key>_max_age_hours; 0 disables until that job's cutover)."""
     if cfg is None:
         cfg = load_watchdog_config()
+    from services.engine_cuts import is_cut
     mon = cfg.get("monitors") or {}
     out: List[Anomaly] = []
     for key, (path, pattern, (run_h, run_m)) in _MONITOR_BLOCKS.items():
         max_h = int(mon.get(f"{key}_max_age_hours") or 0)
         if max_h <= 0:
             continue  # disabled until this monitor's cloud cutover
+        if is_cut(_MONITOR_JOB_IDS.get(key, "")):
+            continue  # engine cut on purpose (services/engine_cuts): not stale
         newest = _latest_dated_block(path, pattern)
         if not newest:
             out.append(Anomaly(f"monitor-freshness-unknown-{key}",
