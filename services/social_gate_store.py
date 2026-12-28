@@ -155,6 +155,11 @@ def _gh_write(path: str, raw: bytes, message: str, expected_sha: Any = _UNSET) -
                              json=body, timeout=45)
             if r.ok:
                 return
+            if r.status_code == 422 and "sha" not in body:
+                # We saw no file, and GitHub says one exists now: another writer
+                # created it first. Same as a changed file: never overwritten.
+                raise WriteConflict(f"avo-telemetry write {path} failed: 422 "
+                                    "(the file appeared under us; not overwritten)")
             if r.status_code != 409 or attempt == _WRITE_TRIES - 1:
                 break
             logger.warning("[social-gate] avo-telemetry write %s got 409, trying again", path)

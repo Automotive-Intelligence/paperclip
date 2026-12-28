@@ -37,7 +37,7 @@ def gh(monkeypatch):
     monkeypatch.setattr(st.requests, "get", get)
 
     def put(url, headers=None, json=None, timeout=None):
-        puts.append(json["sha"])
+        puts.append(json.get("sha"))
         return _Resp(plan.pop(0))
     monkeypatch.setattr(st.requests, "put", put)
     return plan, puts, sleeps, shas
@@ -170,3 +170,29 @@ def test_read_sha_reads_the_bytes_of_exactly_that_sha(monkeypatch, _offline_soci
     monkeypatch.setattr(st.requests, "get", get)
     assert real("a.json") == (b"bytes-of-abc123", "abc123")
     assert real("missing.json") == (None, None)
+
+
+def test_two_writers_creating_the_same_file_the_loser_conflicts(gh, real_write):
+    plan, puts, sleeps, shas = gh
+    plan += [422]                      # PUT without a sha, but the file exists now
+    with pytest.raises(st.WriteConflict, match="422"):
+        real_write("studio_packets/_audit/approvals.jsonl", b"x", "m", expected_sha=None)
+    assert puts == [None]
+
+
+def test_an_audit_file_created_in_between_is_kept_with_ours(gate_fakes, monkeypatch):
+    fake = gate_fakes
+    fake.files.pop(st.AUDIT_PATH, None)
+
+    def other():
+        fake.files[st.AUDIT_PATH] = b'{"n": "first"}\n'
+    real_write = fake.write
+
+    def write(path, raw, message, expected_sha=None):
+        if path == st.AUDIT_PATH and expected_sha is None and path in fake.files:
+            raise st.WriteConflict("422: the file appeared under us")    # like GitHub
+        return real_write(path, raw, message, expected_sha=expected_sha)
+    monkeypatch.setattr(st, "_gh_write", write)
+    monkeypatch.setattr(st, "_gh_read_sha", _slip_in(fake, st.AUDIT_PATH, other))
+    st.append_audit({"n": "ours"})
+    assert fake.files[st.AUDIT_PATH].decode().splitlines() == ['{"n": "first"}', '{"n": "ours"}']
