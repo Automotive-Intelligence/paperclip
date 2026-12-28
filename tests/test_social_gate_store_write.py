@@ -27,25 +27,37 @@ def gh(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN_TELEMETRY", "test-token")
     sleeps, puts, plan = [], [], []
     monkeypatch.setattr(st.time, "sleep", lambda s: sleeps.append(s))
-    shas = iter(f"sha{i}" for i in range(100))
-    monkeypatch.setattr(st.requests, "get", lambda *a, **k: _Resp(200, {"sha": next(shas)}))
+    shas = []          # the sha each GET returns, in order; repeats the last one
+    def get(*a, **k):
+        return _Resp(200, {"sha": shas.pop(0) if len(shas) > 1 else (shas[0] if shas else "s0")})
+    monkeypatch.setattr(st.requests, "get", get)
 
     def put(url, headers=None, json=None, timeout=None):
         puts.append(json["sha"])
         return _Resp(plan.pop(0))
     monkeypatch.setattr(st.requests, "put", put)
-    return plan, puts, sleeps
+    return plan, puts, sleeps, shas
 
 
-def test_a_409_is_tried_again_with_a_fresh_sha(gh, real_write):
-    plan, puts, sleeps = gh
+def test_a_409_on_an_unchanged_file_is_tried_again(gh, real_write):
+    plan, puts, sleeps, shas = gh
+    shas += ["s1"]                     # the file itself never changes: main moved
     plan += [409, 409, 201]
     real_write("studio_packets/x/2026-12-28/a.json", b"{}", "m")
-    assert puts == ["sha0", "sha1", "sha2"] and sleeps == [1.0, 2.0]
+    assert puts == ["s1", "s1", "s1"] and sleeps == [1.0, 2.0]
+
+
+def test_a_409_because_the_file_changed_is_never_overwritten(gh, real_write):
+    plan, puts, sleeps, shas = gh
+    shas += ["s1", "s2"]               # another writer changed this file
+    plan += [409, 201]
+    with pytest.raises(RuntimeError, match="changed under us"):
+        real_write("studio_packets/audit.jsonl", b"{}", "m")
+    assert puts == ["s1"]
 
 
 def test_four_409s_fail_loud(gh, real_write):
-    plan, puts, _ = gh
+    plan, puts, _, _ = gh
     plan += [409] * 4
     with pytest.raises(RuntimeError, match="failed: 409"):
         real_write("studio_packets/x/2026-12-28/a.json", b"{}", "m")
@@ -54,7 +66,7 @@ def test_four_409s_fail_loud(gh, real_write):
 
 @pytest.mark.parametrize("code", [403, 422, 500])
 def test_any_other_failure_is_not_tried_again(gh, code, real_write):
-    plan, puts, sleeps = gh
+    plan, puts, sleeps, _ = gh
     plan += [code]
     with pytest.raises(RuntimeError, match=f"failed: {code}"):
         real_write("studio_packets/x/2026-12-28/a.json", b"{}", "m")

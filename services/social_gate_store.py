@@ -85,9 +85,11 @@ def _gh_list(path: str) -> List[Dict[str, str]]:
             for e in (r.json() or []) if isinstance(e, dict)]
 
 
-# One write at a time from this process, and a 409 is tried again. GitHub answers 409
-# when main moved between the read and the write; on Dec 27, 2026 the weekly run and
-# the 5-minute tick wrote at the same moment and AvI's whole batch was held on it.
+# One write at a time from this process, and a 409 is tried again ONLY while this file
+# is unchanged. GitHub answers 409 when main moved between the read and the write; on
+# Dec 27, 2026 the weekly run and the 5-minute tick wrote at the same moment and AvI's
+# whole batch was held on it. A 409 because this very file changed is never retried:
+# re-sending the same bytes would overwrite the other writer (CTO note, Dec 27).
 _WRITE_LOCK = threading.Lock()
 _WRITE_TRIES = 4
 _WRITE_BACKOFF = (1.0, 2.0, 4.0)
@@ -98,15 +100,24 @@ def _gh_write(path: str, raw: bytes, message: str) -> None:
         # Fail closed and loud: a packet that can't be written must never read as drafted.
         raise RuntimeError("no GitHub token for avo-telemetry; packet NOT written")
     h = _headers()
+    first_sha: Any = ...
     with _WRITE_LOCK:
         for attempt in range(_WRITE_TRIES):
-            # Read the current sha on every try: a 409 means it is stale.
             cur = requests.get(f"{_API}/{TELEMETRY_REPO}/contents/{path}", headers=h,
                                params={"ref": "main"}, timeout=30)
+            sha = cur.json().get("sha") if cur.ok and isinstance(cur.json(), dict) else None
+            if first_sha is ...:
+                first_sha = sha
+            elif sha != first_sha:
+                # THIS file changed since our first read: another writer's change.
+                # Writing these bytes again would overwrite it (a lost update, e.g. an
+                # audit line). Fail loud instead; only a moved branch is tried again.
+                raise RuntimeError(f"avo-telemetry write {path} failed: 409 "
+                                   "(the file changed under us; not overwritten)")
             body: Dict[str, Any] = {"message": message, "branch": "main",
                                     "content": base64.b64encode(raw).decode("ascii")}
-            if cur.ok and isinstance(cur.json(), dict) and cur.json().get("sha"):
-                body["sha"] = cur.json()["sha"]
+            if sha:
+                body["sha"] = sha
             r = requests.put(f"{_API}/{TELEMETRY_REPO}/contents/{path}", headers=h,
                              json=body, timeout=45)
             if r.ok:
