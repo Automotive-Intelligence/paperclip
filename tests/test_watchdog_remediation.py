@@ -105,3 +105,45 @@ def test_every_registered_action_maps_to_known_fingerprint_classes():
     for forbidden in ("emails-sent-zero", "blog-stale-avi", "postal-inbox-reauth-avi",
                       "slipstream-queue-exhausted-avi", "vercel-deploy-blocked-x"):
         assert rem.action_for(forbidden) is None
+
+
+def test_cut_engine_is_never_remediated(monkeypatch):
+    """tp_daily_railway is cut (TP_DAILY_ENABLED unset): no action, no attempt-log
+    read, and the engine is never run."""
+    monkeypatch.delenv("TP_DAILY_ENABLED", raising=False)
+    assert rem.action_for("monitor-stale-tp_daily") is None
+    with mock.patch.object(rem, "_last_attempt") as seam, \
+         mock.patch.object(rem, "_fix_tp_daily") as fix:
+        held, amended = rem.maybe_remediate([_anom()], _cfg(), _now())
+    assert held == set() and amended == {}
+    seam.assert_not_called()
+    fix.assert_not_called()
+
+
+def test_re_enabled_engine_is_remediable_again(monkeypatch):
+    monkeypatch.setenv("TP_DAILY_ENABLED", "1")
+    assert rem.action_for("monitor-stale-tp_daily")[0] == "rerun-tp-daily"
+    assert rem.action_for("monitor-stale-growth_monitor")[0] == "rerun-growth-monitor"
+
+
+def test_every_action_maps_to_a_real_scheduler_job():
+    import re
+    from pathlib import Path
+    app = (Path(__file__).resolve().parents[1] / "app.py").read_text()
+    for _prefix, name, _thunk in rem._ACTIONS:
+        job_id = rem._ACTION_JOB_IDS[name]
+        assert re.search(rf'id="{job_id}"', app), job_id
+
+
+def test_attempt_log_table_is_created_before_the_first_read():
+    """Production bug: DDL ran only on the write path, which a failed read skips,
+    so the table never existed. The read now ensures it first."""
+    calls = []
+    with mock.patch.object(rem, "_table_ready", False), \
+         mock.patch("services.database.execute_query",
+                    side_effect=lambda sql, *a, **k: calls.append(("ddl", sql))), \
+         mock.patch("services.database.fetch_all",
+                    side_effect=lambda sql, *a, **k: calls.append(("read", sql)) or []):
+        assert rem._last_attempt("monitor-stale-growth_monitor") is None
+    assert calls[0][0] == "ddl" and "CREATE TABLE IF NOT EXISTS watchdog_remediations" in calls[0][1]
+    assert calls[1][0] == "read"

@@ -2,7 +2,7 @@
 import re
 from pathlib import Path
 
-from services.engine_cuts import ENGINE_CUTS, apply_cuts, apply_engine_cuts, is_persona_crew
+from services.engine_cuts import ENGINE_CUTS, apply_cuts, apply_engine_cuts, is_cut, is_persona_crew
 
 APP = Path(__file__).resolve().parents[1] / "app.py"
 
@@ -85,3 +85,15 @@ def test_stack_inventory_weekly_cut_and_its_own_flag(monkeypatch):
     monkeypatch.setenv("STACK_INVENTORY_ENABLED", "1")
     s = _Sched({"stack_inventory_weekly"})
     assert apply_engine_cuts(s) == [] and "stack_inventory_weekly" in s.jobs
+
+
+def test_is_cut_follows_each_engines_own_flag(monkeypatch):
+    for flag in ("TP_DAILY_ENABLED", "STACK_INVENTORY_ENABLED", "PERSONA_CREW_ENABLED"):
+        monkeypatch.delenv(flag, raising=False)
+    assert is_cut("tp_daily_railway") and is_cut("stack_inventory_weekly")
+    assert is_cut("alex_daily_briefing") and is_cut("tyler_prospecting_9")
+    assert not is_cut("growth_monitor_railway") and not is_cut("")
+    monkeypatch.setenv("TP_DAILY_ENABLED", "1")
+    monkeypatch.setenv("PERSONA_CREW_ENABLED", "1")
+    assert not is_cut("tp_daily_railway") and not is_cut("alex_daily_briefing")
+    assert is_cut("stack_inventory_weekly")
