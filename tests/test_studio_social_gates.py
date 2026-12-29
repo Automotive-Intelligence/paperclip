@@ -76,3 +76,21 @@ def test_conversion_gate_flags_residual_unwired_cta():
         out = GT.conversion_review(posts, cfg)
     assert out["unwired_cta"] == ["p1:ig"]
     assert any("unwired CTA" in n for n in out["notes"])
+
+
+def test_iris_is_told_the_brand_look():
+    cfg = {**CFG, "picture_look": "moody navy dusk interior"}
+    with mock.patch.object(GT, "llm_json", return_value={"passed": True, "reason": ""}) as m:
+        GT.iris_review(b"PNG", cfg)
+    system = m.call_args[0][0]
+    assert "BRAND LOOK (the target style for the picture): moody navy dusk interior." in system
+    assert "HARD FAILS" in system
+
+
+def test_iris_without_a_brand_look_gets_no_brand_look_line():
+    with mock.patch.object(GT, "llm_json", return_value={"passed": True, "reason": ""}) as m:
+        GT.iris_review(b"PNG", CFG)
+    system = m.call_args[0][0]
+    assert "BRAND LOOK" not in system
+    assert "Brand notes (the topics its posts cover, and what it must not look like): " \
+           "dealer value. You can't see" in system

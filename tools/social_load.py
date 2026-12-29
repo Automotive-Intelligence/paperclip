@@ -64,21 +64,30 @@ def tag_links(text: str, platform: str, brand: str, content_id: str,
 # tappable surface on these platforms is the bio link, so captions say so.
 NO_TAP_PLATFORMS = {"instagram", "tiktok"}
 _TRAILING_JUNK_RE = re.compile(r"[ \t]*(?::|->|\u2192|at)?[ \t]*$")
+# A URL plus the lead-in right before it ("at", "here", "via", ":", "->", "→"),
+# so a link in the middle of a sentence leaves no stump. Dec 28, 2026: three WD
+# Instagram captions shipped as "Request a free marketing review at  and we'll
+# go through yours" and the release reviewer refused them as broken sentences.
+_URL_WITH_LEAD_IN_RE = re.compile(
+    r"(?:[ \t]+(?:at|here|via)(?=[ \t:]|->|\u2192))?[ \t]*(?::|->|\u2192)?[ \t]*"
+    + _URL_RE.pattern)
 _BIO_RE = re.compile(r"link in (?:my )?bio", re.I)
 
 
 def strip_links_for_no_tap(text: str) -> str:
     """Remove every URL from a caption bound for a no-tap platform, tidy the
-    stumps ("Run the check: <url>" -> "Run the check."), and close with
-    "Link in bio." unless the copy already says it. The URL still exists in
-    the JOB (it drives the registry row + every tappable platform); only the
-    rendered caption changes."""
+    stumps ("Run the check: <url>" -> "Run the check."; "a free review at <url>
+    and we'll" -> "a free review and we'll"), and close with "Link in bio."
+    unless the copy already says it. The URL still exists in the JOB (it drives
+    the registry row + every tappable platform); only the rendered caption
+    changes."""
     if not _URL_RE.search(text):
         return text
     lines_out = []
     for line in text.split("\n"):
-        cleaned = _URL_RE.sub("", line)
+        cleaned = _URL_WITH_LEAD_IN_RE.sub("", line)
         if cleaned != line:
+            cleaned = re.sub(r"(?<=\S)[ \t]{2,}", " ", cleaned)
             cleaned = _TRAILING_JUNK_RE.sub("", cleaned.rstrip())
             if cleaned and cleaned[-1] not in ".!?":
                 cleaned += "."
