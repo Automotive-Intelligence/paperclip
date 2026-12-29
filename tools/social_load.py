@@ -87,12 +87,24 @@ def strip_links_for_no_tap(text: str) -> str:
         return text
     lines_out = []
     for line in text.split("\n"):
-        cleaned = _URL_WITH_LEAD_IN_RE.sub("", line)
-        if cleaned != line:
+        cleaned = line
+        if _URL_RE.search(line):
+            # Security N1 (Dec 29, 2026): the lead-in pattern stacks space runs and
+            # backtracked for seconds on a line with thousands of spaces. Every run
+            # of spaces/tabs is cut to one space BEFORE the strip, so no run is ever
+            # long. The leading indent stands in as one space and is put back after,
+            # unless the link (or its lead-in) at the start of the line took it.
+            indent = line[:len(line) - len(line.lstrip(" \t"))]
+            probe = (" " if indent else "") + re.sub(r"[ \t]{2,}", " ", line[len(indent):])
+            first = _URL_WITH_LEAD_IN_RE.search(probe)
+            took_indent = bool(first) and first.start() == 0
+            cleaned = _URL_WITH_LEAD_IN_RE.sub("", probe)
             cleaned = re.sub(r"(?<=\S)[ \t]{2,}", " ", cleaned)
             cleaned = _TRAILING_JUNK_RE.sub("", cleaned.rstrip())
             if cleaned and cleaned[-1] not in ".!?":
                 cleaned += "."
+            if indent and not took_indent and cleaned.startswith(" "):
+                cleaned = indent + cleaned[1:]
         if cleaned.strip() or not line.strip():
             lines_out.append(cleaned)
     # Collapse the blank line the removed URL leaves behind, so IG copy does

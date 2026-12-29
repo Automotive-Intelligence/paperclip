@@ -592,3 +592,25 @@ def test_tag_links_leaves_sentence_punctuation_outside_the_link():
     assert "https://a.io/c?utm_source=facebook" in out
     assert "utm_content=studio-1, free." in out
     assert out.endswith("utm_content=studio-1.")
+
+
+def test_strip_links_is_fast_on_a_long_run_of_spaces():
+    # Security N1, Dec 29 2026: the lead-in pattern stacked space runs, and 4,000
+    # spaces before a link took 24 s. Runs are now cut to one space first.
+    import time
+    from tools.social_load import strip_links_for_no_tap
+    for text, first_line in (
+            ("x" + " " * 4000 + "y https://a.io", "x y."),
+            ("x" + " \t" * 4000 + "at https://a.io and more", "x and more."),
+            (" " * 4000 + "Run the check: https://a.io", "Run the check.")):
+        start = time.perf_counter()
+        out = strip_links_for_no_tap(text)
+        assert time.perf_counter() - start < 0.5
+        assert out.split("\n")[0] == first_line
+        assert out.endswith("Link in bio.")
+
+
+def test_strip_links_keeps_the_indent_of_a_line_that_keeps_its_words():
+    from tools.social_load import strip_links_for_no_tap
+    out = strip_links_for_no_tap("Intro.\n    Run the check: https://a.io")
+    assert out.split("\n")[1] == "    Run the check."
