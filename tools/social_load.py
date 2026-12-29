@@ -28,7 +28,9 @@ from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
-_URL_RE = re.compile(r"https?://[^\s\)\]\}>\"']+")
+# A link never ends on sentence punctuation: "via https://a.io/c, it's free" keeps
+# its comma in the sentence (and out of the tagged or stripped URL).
+_URL_RE = re.compile(r"https?://[^\s\)\]\}>\"']+(?<![.,;:!?])")
 _CENTRAL = ZoneInfo("America/Chicago")
 _TCO_LEN = 23  # Twitter wraps every URL to a fixed-width t.co link
 

@@ -569,3 +569,26 @@ def test_strip_links_trailing_url_still_closes_the_sentence():
     from tools.social_load import strip_links_for_no_tap
     assert strip_links_for_no_tap("Run the check: https://x.io/c").split("\n")[0] == \
         "Run the check."
+
+
+def test_strip_links_keeps_the_punctuation_after_a_link():
+    # The URL match used to swallow the comma: "Book a call it's free."
+    from tools.social_load import strip_links_for_no_tap
+    out = strip_links_for_no_tap("Book a call via https://a.io/c, it's free.")
+    assert out.split("\n")[0] == "Book a call, it's free."
+
+
+def test_strip_links_trailing_url_with_a_period_gives_no_double_period():
+    from tools.social_load import strip_links_for_no_tap
+    out = strip_links_for_no_tap("Run the check: https://x.io/y.")
+    assert out.split("\n")[0] == "Run the check."
+    assert ".." not in out
+
+
+def test_tag_links_leaves_sentence_punctuation_outside_the_link():
+    from tools.social_load import tag_links
+    out = tag_links("Book: https://a.io/c, free. Or https://a.io/d.", "facebook",
+                    "wd", "c1", "studio", "1")
+    assert "https://a.io/c?utm_source=facebook" in out
+    assert "utm_content=studio-1, free." in out
+    assert out.endswith("utm_content=studio-1.")
