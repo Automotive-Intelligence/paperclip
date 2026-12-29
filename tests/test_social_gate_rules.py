@@ -1020,3 +1020,26 @@ def test_the_reviewer_asks_about_brand_safety(world):
     path = post()
     R.run_gate_tick(H.NOW)
     assert state(path) == "returned" and world.z.writes() == []
+
+
+# --------------------------------------------------------------------------- the brand look
+def test_the_reviewer_is_told_the_brand_look(world):
+    """Week of 2026-12-28: 9 picture_fits_brand refusals. The writer was told the
+    brand's picture_look; the reviewer was not, so it judged against 3 reference
+    pictures alone. It now sees the same target the writer was given."""
+    look = G._config()["automotive_intelligence"]["picture_look"]
+    post()
+    R.run_gate_tick(H.NOW)
+    system, user, _ = world.reviewer.asked[0]
+    assert f"BRAND LOOK (the target style for the post picture): {look}\n" in user
+    assert "a picture that matches the BRAND LOOK fits the brand" in system
+    assert "differs from the REFERENCE PICTURES" in G.QUESTIONS["picture_fits_brand"]
+
+
+def test_a_brand_without_a_look_gets_no_brand_look_line(world, monkeypatch):
+    monkeypatch.delitem(G._config()["automotive_intelligence"], "picture_look")
+    post()
+    R.run_gate_tick(H.NOW)
+    _, user, _ = world.reviewer.asked[0]
+    assert "BRAND LOOK" not in user
+    assert "BRAND RULES:" in user and "APPROVED FACTS:" in user

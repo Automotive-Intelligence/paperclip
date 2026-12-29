@@ -47,12 +47,20 @@ def sanitize_posts(posts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def iris_review(image_bytes: bytes, brand_cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Independent visual gate for ONE image. Returns {"passed": bool, "reason": str}.
     Given ONLY the rendered PNG + the brand's visual standards (never the caption
-    or any intent to pass), and told to hunt for reasons to REJECT."""
+    or any intent to pass), and told to hunt for reasons to REJECT.
+    The brand's picture_look (the style the writer was told to follow) is passed in
+    too, so the look is judged against the brand's own target, not a guess."""
+    look = str(brand_cfg.get("picture_look") or "").strip()
+    look_note = (
+        "BRAND LOOK (the target style for the picture): %s. A picture that matches the "
+        "BRAND LOOK is on-brand; judge 'off-palette or off-brand' against it. " % look
+        if look else "")
     system = (
         "You are IRIS, an independent visual reviewer. You are shown ONE rendered "
         "image for the brand '%s' and NOTHING about the caption or the intent. Your "
         "job is to hunt for reasons to REJECT it, not to approve it. "
         "Brand notes (the topics its posts cover, and what it must not look like): %s. "
+        "%s"
         "You can't see the post's words, so never fail a picture for not showing the "
         "post's topic or the brand's services: abstract, mood and quiet-interior pictures "
         "with no text are normal and are a pass on that count. Fail only for a hard fail "
@@ -64,7 +72,7 @@ def iris_review(image_bytes: bytes, brand_cfg: Dict[str, Any]) -> Dict[str, Any]
         "fabricated human face presented as a real person; obvious AI artifacts "
         "(warped hands, melted objects, nonsense UI). "
         "Return ONLY JSON: {\"passed\": true|false, \"reason\": \"specific reason\"}."
-        % (brand_cfg.get("display_name", ""), brand_cfg.get("themes_note", ""))
+        % (brand_cfg.get("display_name", ""), brand_cfg.get("themes_note", ""), look_note)
     )
     try:
         out = llm_json(system, "Review this image. Return only the JSON verdict.",

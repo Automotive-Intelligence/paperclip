@@ -388,7 +388,10 @@ QUESTIONS = {
                           "mood) isn't out of place beside the REFERENCE PICTURES. It need not "
                           "show the same scene or objects, and it need not show screens, "
                           "dashboards or anything about the brand's services: a quiet scene "
-                          "in the brand's style is a yes. Answer false only if it plainly "
+                          "in the brand's style is a yes. When a BRAND LOOK is given, it is "
+                          "the brand's target style: a picture that matches the BRAND LOOK "
+                          "fits the brand, even where it differs from the REFERENCE PICTURES. "
+                          "Answer false only if it plainly "
                           "looks like a different kind of business's picture (a trade, a "
                           "shop selling goods, a different industry) or its style clashes.",
     "picture_fits_words": "The POST PICTURE doesn't contradict or mislead about the words. Answer "
@@ -463,8 +466,12 @@ def reviewer_problems(li, cfg: Dict[str, Any], words: Dict[str, Any]) -> List[st
         "sentence naming the worst problem, or \"\"):\n"
         + "\n".join(f"- {k}: {q}" for k, q in QUESTIONS.items()))
     facts = "\n".join(f"- {f}" for f in cfg.get("approved_facts") or []) or "(none)"
+    # The writer is told the brand's picture_look (studio_social_generate); the
+    # reviewer is told the same, so both judge the picture against one target.
+    look = (f"BRAND LOOK (the target style for the post picture): {cfg['picture_look']}\n"
+            if cfg.get("picture_look") else "")
     user = (f"BRAND: {cfg.get('display_name')}\nAUDIENCE AND VOICE: {cfg.get('voice', '')}\n"
-            f"BRAND RULES: {cfg.get('themes_note', '')}\nAPPROVED FACTS:\n{facts}\n"
+            f"BRAND RULES: {cfg.get('themes_note', '')}\n{look}APPROVED FACTS:\n{facts}\n"
             f"PLATFORM: {words['platform']}\n\n<post>\n{words['text']}\n</post>\n"
             f"<first_comment>\n{words['first_comment'] or '(none: this post has no first comment, which is normal)'}\n</first_comment>")
     try:

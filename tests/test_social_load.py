@@ -538,3 +538,79 @@ def test_strip_links_collapses_the_gap_left_by_the_url():
     from tools.social_load import strip_links_for_no_tap
     out = strip_links_for_no_tap("Line one.\n\nhttps://x.io/p\n\n#tag")
     assert "\n\n\n" not in out
+
+
+def test_strip_links_mid_sentence_leaves_no_stump():
+    # Week of 2026-12-28: three WD Instagram captions shipped as "... review at  and
+    # we'll go through yours" and the release reviewer refused them (ready_to_publish).
+    from tools.social_load import strip_links_for_no_tap
+    out = strip_links_for_no_tap(
+        "Request a free marketing review at https://worshipdigital.co/contact"
+        "?utm_source=instagram&utm_medium=social and we'll go through yours.")
+    assert out.startswith(
+        "Request a free marketing review and we'll go through yours.")
+    assert "  " not in out and " at " not in out and "https://" not in out
+    assert out.endswith("Link in bio.")
+
+
+def test_strip_links_mid_sentence_drops_each_lead_in():
+    from tools.social_load import strip_links_for_no_tap
+    for lead in ("at", "here", "via", ":", "->", "\u2192", "here:"):
+        out = strip_links_for_no_tap(f"Book a call {lead} https://x.io/b and we'll talk.")
+        assert out.split("\n")[0] == "Book a call and we'll talk.", (lead, out)
+
+
+def test_strip_links_keeps_words_that_only_contain_a_lead_in():
+    from tools.social_load import strip_links_for_no_tap
+    assert strip_links_for_no_tap("Chat https://x.io/b now").split("\n")[0] == "Chat now."
+
+
+def test_strip_links_trailing_url_still_closes_the_sentence():
+    from tools.social_load import strip_links_for_no_tap
+    assert strip_links_for_no_tap("Run the check: https://x.io/c").split("\n")[0] == \
+        "Run the check."
+
+
+def test_strip_links_keeps_the_punctuation_after_a_link():
+    # The URL match used to swallow the comma: "Book a call it's free."
+    from tools.social_load import strip_links_for_no_tap
+    out = strip_links_for_no_tap("Book a call via https://a.io/c, it's free.")
+    assert out.split("\n")[0] == "Book a call, it's free."
+
+
+def test_strip_links_trailing_url_with_a_period_gives_no_double_period():
+    from tools.social_load import strip_links_for_no_tap
+    out = strip_links_for_no_tap("Run the check: https://x.io/y.")
+    assert out.split("\n")[0] == "Run the check."
+    assert ".." not in out
+
+
+def test_tag_links_leaves_sentence_punctuation_outside_the_link():
+    from tools.social_load import tag_links
+    out = tag_links("Book: https://a.io/c, free. Or https://a.io/d.", "facebook",
+                    "wd", "c1", "studio", "1")
+    assert "https://a.io/c?utm_source=facebook" in out
+    assert "utm_content=studio-1, free." in out
+    assert out.endswith("utm_content=studio-1.")
+
+
+def test_strip_links_is_fast_on_a_long_run_of_spaces():
+    # Security N1, Dec 29 2026: the lead-in pattern stacked space runs, and 4,000
+    # spaces before a link took 24 s. Runs are now cut to one space first.
+    import time
+    from tools.social_load import strip_links_for_no_tap
+    for text, first_line in (
+            ("x" + " " * 4000 + "y https://a.io", "x y."),
+            ("x" + " \t" * 4000 + "at https://a.io and more", "x and more."),
+            (" " * 4000 + "Run the check: https://a.io", "Run the check.")):
+        start = time.perf_counter()
+        out = strip_links_for_no_tap(text)
+        assert time.perf_counter() - start < 0.5
+        assert out.split("\n")[0] == first_line
+        assert out.endswith("Link in bio.")
+
+
+def test_strip_links_keeps_the_indent_of_a_line_that_keeps_its_words():
+    from tools.social_load import strip_links_for_no_tap
+    out = strip_links_for_no_tap("Intro.\n    Run the check: https://a.io")
+    assert out.split("\n")[1] == "    Run the check."
