@@ -52,10 +52,10 @@ brands:
     platforms: ["linkedin", "x", "facebook", "instagram"]
     voice: "restrained, diagnostic, anti-hype, operator-grounded; speaks to dealership GMs and dealers"
     # No Agent-Empire jargon (22 agents / 5 rivers / 3 live CRMs) -- translate to dealer value.
-    themes_note: "dealer AI value: lead response, un-worked equity, vendor-guarantee scrutiny, time saved. No OEM vehicle hero shots (recognizable-OEM = hard fail); prefer abstract data/interior/operator scenes."
+    themes_note: "dealer AI value: lead response, un-worked equity, vendor-guarantee scrutiny, time saved. Any vehicle in frame is a hard fail: whole or partial car, wheel, grille, badge, silhouette or outline, or a blurred car shape through glass. Show the dealership by its rooms (sales desk, F&I office, service write-up counter, key board), never by its cars. No circuit-board, neon or hologram 'AI' motifs. The free AI Reality Check is a 12-question self-assessment the dealer fills in. Never say or imply it reads, pulls or analyzes a CRM, DMS, lead logs or any store data."
     # Dec 21: what the brand's approved reference pictures look like, in words, so the
     # writer's picture prompt matches them (the release reviewer compares against them).
-    picture_look: "photographic and moody: a quiet dealership or office workspace at dusk or night, dark navy and deep blue with warm amber lamp light, soft glow and shallow depth of field, clean and modern, no people in focus"
+    picture_look: "photographic and moody: a quiet dealership office or service counter or office workspace at dusk or night, dark navy and deep blue with warm amber lamp light, soft glow and shallow depth of field, clean and modern, no people in focus"
     allowed_ctas:
       - "book a free AI diagnostic call at https://automotiveintelligence.io/diagnostic-call"
       - "run the free AI Reality Check at https://automotiveintelligence.io/ai-reality-check"
@@ -73,6 +73,9 @@ brands:
     platforms: ["facebook", "instagram"]   # only FB+IG connected (live check confirms)
     voice: "plainspoken, trade-savvy, anti-hype, for home-service owners (HVAC, plumbing, electrical)"
     themes_note: "never-miss-a-call, after-hours booking, one-truck shops. Show the buyer's world (vans/ladders/phones), not a desk. No brand badges on vehicles."
+    # Dec 30: Iris (Creative Director) ruled the brand look after 7 cold or winter
+    # pictures were refused in one week.
+    picture_look: "photographic, warm and practical: a home-service owner's working world by day, an open work van with ladders and tool bags, a garage workbench with hand tools and a phone lying face-up, clear late-afternoon sun, worn wood and steel with orange accents, never snow, ice or winter, no brand badges, no screens showing calls or bookings, no people's faces in focus"
     allowed_ctas:
       - "see how it works / book a discovery call at https://theaiphoneguy.com/discovery"
       - "get in touch at https://theaiphoneguy.com/contact"
