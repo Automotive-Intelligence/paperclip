@@ -140,6 +140,7 @@ BRAND_COLLECTIONS = {
     "aiphoneguy": "AIPG approved references", "aipg": "AIPG approved references",
     "ae": "AE approved references", "agentempire": "AE approved references",
     "bookd": "Bookd approved references", "book'd": "Bookd approved references",
+    "ep": "EP approved references", "equitypulse": "EP approved references",
 }
 
 

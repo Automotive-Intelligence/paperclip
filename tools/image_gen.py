@@ -72,6 +72,20 @@ BRAND_PROMPT_STYLES = {
         "Orange accent tones (#F2994A). Friendly, conversion-focused. "
         "Phone and communication imagery. "
     ),
+    # Equity Pulse (2026-10-20 niche benchmark): fintech navy, one emerald accent.
+    # The value-vs-payoff chart is the brand's signature, but it is drawn by code
+    # from real numbers, never by an image model.
+    "equitypulse": (
+        "Calm fintech aesthetic for car owners. Deep navy canvas (#060D1B), never pure "
+        "black, with a single emerald accent (#10B981). Quiet lifestyle photography of an "
+        "ordinary mass-market car at dusk or night, seen from outside at standing eye "
+        "height: a driveway, a quiet street, a close detail of a door. Plain blank grille, "
+        "blank wheel centres, blank trunk lid. Never a car interior, never a luxury or "
+        "status car. "
+        "Never abstract tech wallpaper, neon lines or rings. NO text, no numbers, no charts, "
+        "no dashboards, no screens, no faces, no plates, no car-maker badges, no blue "
+        "lead-gen look. "
+    ),
     # Paper & Purpose (client, Miriam-gated). The palette and the no-people rule
     # are brand law, not taste: P&P imagery is restrained botanicals only, and the
     # on-camera face is Miriam's own photography, never a generated one.
