@@ -9,6 +9,7 @@ fake: Zernio's HTTP call, the brand's reference pictures and the reviewer model.
 from __future__ import annotations
 
 import io
+import json
 import re
 
 import pytest
@@ -72,18 +73,30 @@ def world(gate_fakes, monkeypatch):
 
 def post(item_id="automotive-p1-linkedin", text=GOOD, *, brand="automotive_intelligence",
          display="Automotive Intelligence", platform="linkedin", account="acct1",
-         profile="prof1", image=None, comment=None, **body):
+         profile="prof1", image=None, comment=None, iris=True, **body):
     plat = {"platform": platform, "accountId": account}
     if comment:
         plat["platformSpecificData"] = {"firstComment": comment}
-    return E._write_packet(                                  # the engine's own writer
+    path = E._write_packet(                                  # the engine's own writer
         {"item_id": item_id, "road": "zernio", "brand": brand, "brand_display": display,
          "week": H.WEEK, "zernio": {"profile_id": profile, "body": H.zernio_body(
              content=text, platforms=[plat], **body)}},
         {f"{item_id}.png": image or png()}, "brand")
+    if iris:
+        iris_passes(path)
+    return path
 
 
-def pack_item(item_id="worship-p1-facebook", text=WD_GOOD, platform="facebook", image=None):
+def iris_passes(path, sha=None):
+    """Iris's pass for the picture in the packet (Michael, Dec 30: a post with pictures
+    is held until Iris passes it). sha= names other bytes."""
+    st._gh_write(st.iris_path(path), json.dumps({
+        "verdict": "pass", "image_sha256": sha or st.load_item(path).image_shas[0],
+        "template": "brand", "at": H.NOW.isoformat()}).encode(), "test")
+
+
+def pack_item(item_id="worship-p1-facebook", text=WD_GOOD, platform="facebook", image=None,
+              iris=True):
     path = E._write_packet(
         {"item_id": item_id, "road": "export", "brand": "worship_digital",
          "brand_display": "Worship Digital", "week": H.WEEK,
@@ -93,6 +106,8 @@ def pack_item(item_id="worship-p1-facebook", text=WD_GOOD, platform="facebook", 
     li = st.load_item(path)                                  # drafted at the test's clock
     li.packet["history"][0]["at"] = H.NOW.isoformat()
     st._gh_write(path, st._dump(li.packet), "test")
+    if iris:
+        iris_passes(path)
     return path
 
 
@@ -848,6 +863,62 @@ def test_iris_can_still_stop_an_item(world):
     assert state(path) == "returned" and world.z.writes() == []
 
 
+# ------------------------------------------------- Michael, Dec 30: held until Iris passes
+# "yes, keep them held until Iris passes each one"
+def test_a_post_with_a_picture_and_no_iris_verdict_waits(world):
+    path = post(iris=False)
+    item = pack_item(iris=False)
+    out = R.run_gate_tick(H.NOW)
+    assert state(path) == "drafted" and state(item) == "drafted"
+    assert out["waiting_for_iris"] == 2 and out["released"] == 0 and out["dropped"] == 0
+    assert world.z.writes() == [] and world.reviewer.asked == []
+    assert G.rules_pass_for(st.load_item(path).fingerprint) is None
+    assert R.release_by_rules(st.load_item(path), H.NOW) == {"released": False,
+                                                            "waiting_for_iris": True}
+
+
+def test_it_goes_on_a_later_tick_once_iris_passes_these_bytes(world):
+    path = post(iris=False)
+    assert R.run_gate_tick(H.NOW)["waiting_for_iris"] == 1
+    iris_passes(path)
+    out = R.run_gate_tick(H.later(minutes=5))
+    assert out["waiting_for_iris"] == 0 and out["released"] == 1
+    assert state(path) == "released" and len(approvals(world.z)) == 1
+
+
+def test_an_iris_pass_for_other_bytes_is_not_a_pass(world):
+    path = post(iris=False)
+    iris_passes(path, sha="0" * 64)
+    assert st.load_item(path).iris_problem == "Iris passed a different image"
+    out = R.run_gate_tick(H.NOW)
+    assert out["waiting_for_iris"] == 1 and out["released"] == 0
+    assert state(path) == "drafted" and world.z.writes() == []
+
+
+def test_a_text_only_post_does_not_wait_for_iris(world):
+    path = E._write_packet(
+        {"item_id": "automotive-t1-linkedin", "road": "zernio",
+         "brand": "automotive_intelligence", "brand_display": "Automotive Intelligence",
+         "week": H.WEEK, "zernio": {"profile_id": "prof1", "body": H.zernio_body(
+             content=GOOD, platforms=[{"platform": "linkedin", "accountId": "acct1"}])}},
+        {}, "brand")
+    assert st.load_item(path).image_shas == [] and st.load_item(path).iris_ok
+    out = R.run_gate_tick(H.NOW)
+    assert out["waiting_for_iris"] == 0 and out["dropped"] == 1       # rule 5, as before
+    assert "it needs exactly one picture" in st.load_item(path).packet["history"][-1]["note"]
+
+
+def test_its_time_passing_before_iris_passes_it_drops_it(world, monkeypatch):
+    path = post(iris=False)
+    late = H.later(hours=47, minutes=50)               # 10 minutes before its slot
+    H.clock(monkeypatch, late)
+    out = R.run_gate_tick(late)
+    assert out["dropped"] == 1 and out["waiting_for_iris"] == 0
+    li = st.load_item(path)
+    assert li.state == "returned" and world.z.writes() == []
+    assert li.packet["history"][-1]["note"] == "rules: its time passed before Iris passed it"
+
+
 def test_replies_to_people_are_never_released_by_rules(world):
     path = H.write_reply()
     R.run_gate_tick(H.NOW)
@@ -877,7 +948,7 @@ def test_the_switch_off_stops_everything_and_voids_old_passes(world, monkeypatch
     zpost = next(iter(world.z.posts.values()))
     monkeypatch.setattr(G, "RULES_RELEASE_ON", False)
     assert C.is_proven(zpost, "prof1") is False
-    other = post("automotive-p2-linkedin", "Other words.", image=png("red"))
+    other = post("automotive-p2-linkedin", "Other words.", image=png("red"), iris=False)
     R.run_gate_tick(H.NOW)
     assert state(other) == "drafted" and len(world.z.posts) == 1
     with pytest.raises(R.GateRefused):

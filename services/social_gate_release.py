@@ -567,6 +567,12 @@ def release_by_rules(li: store.LoadedItem, now: Optional[datetime] = None) -> Di
             store.set_state(li, "released", note="cleared by the release rules")
             return {"released": True}                 # only the label was missing
 
+    if li.image_shas and not li.iris_ok:
+        # Michael, Dec 30: a post with pictures stays held until Iris passes it. It waits
+        # here (not dropped) and goes on a later tick once her pass names these bytes.
+        if _too_late(li, now):
+            return _drop(li, ["its time passed before Iris passed it"])
+        return {"released": False, "waiting_for_iris": True}
     if _too_late(li, now):
         return _drop(li, ["its time passed before the checks cleared it"])
     verdict = rules.check_item(li, reviewed=bool(passed) and
@@ -644,7 +650,7 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
                "Nothing is released and scheduled posts are pulled back until it is cleared.")
         return {"ok": True, "stopped": True}
     out: Dict[str, Any] = {"ok": True, "iris_passed": 0, "submitted": 0, "released": 0,
-                           "expired": 0, "dropped": 0,
+                           "expired": 0, "dropped": 0, "waiting_for_iris": 0,
                            "left_for_next_tick": 0, "errors": []}
     try:
         items, errors = load_open_items(today=now.date())
@@ -694,6 +700,7 @@ def run_gate_tick(now: Optional[datetime] = None) -> Dict[str, Any]:
                         dropped.setdefault(str(li.packet.get("brand")), []).append(
                             f"{li.item_id}: {'; '.join(res['dropped'])}")
                     out["released"] += 1 if res.get("released") else 0
+                    out["waiting_for_iris"] += 1 if res.get("waiting_for_iris") else 0
                 if li.road == "export" and li.state == "approved":
                     packs.add((str(li.packet.get("brand")), str(li.packet.get("week")),
                                str((li.packet.get("export") or {}).get("pack") or "")))
