@@ -228,3 +228,52 @@ def test_z1b_approval_requested_by_copy_stays_proven_end_to_end(gate_fakes, zern
     zernio.posts[pid]["platforms"][0].update(Z1B_ENTRY_SERVER)
     assert H.approve(key, H.ref_of(path))["released"] is True
     assert C.run_checker(H.NOW)["pulled_back"] == []
+
+
+# --------------------------------------------------------------------------- S2-2 Zernio's temp -> media move (Dec 27, 2026)
+# Zernio moves an upload from /temp/ to /media/ when the post is created, so the
+# lock's record (the /temp/ URL) no longer matched Zernio's copy and every post of
+# the first batch was unproven. Only that one move, same name, is followed.
+_NAME = "1798413022104_8947fdbbad1f749b_ai_phone_guy-2026-12-28-p2-instagram.png"
+_SHA = "a" * 64
+
+
+def _lookup(records):
+    return lambda url: records.get(url)
+
+
+def test_s22_a_moved_upload_resolves_to_its_temp_record():
+    got = F.media_from_urls([{"url": "https://media.zernio.com/media/" + _NAME, "type": "image"}],
+                            _lookup({"https://media.zernio.com/temp/" + _NAME: _SHA}))
+    assert got == F.media_from_urls([{"url": "https://media.zernio.com/temp/" + _NAME,
+                                      "type": "image"}],
+                                    _lookup({"https://media.zernio.com/temp/" + _NAME: _SHA}))
+
+
+@pytest.mark.parametrize("url", [
+    "https://media.zernio.com/media/" + _NAME,                       # no temp record of that name
+    "https://evil.example/media/" + _NAME,                           # another host
+    "http://media.zernio.com/media/" + _NAME,                        # not https
+    "https://media.zernio.com/other/" + _NAME,                       # another folder
+    "https://media.zernio.com/media/../temp/" + _NAME,               # path games
+    "https://media.zernio.com/media/" + _NAME + "?x=1",              # extra query
+    "https://media.zernio.com/media/notoken_" + _NAME.split("_", 2)[2],  # no time + token
+])
+def test_s22_anything_else_is_still_refused(url):
+    records = {"https://media.zernio.com/temp/OTHER_" + _NAME: _SHA}
+    with pytest.raises(F.FingerprintError, match="S2-2"):
+        F.media_from_urls([{"url": url, "type": "image"}], _lookup(records))
+
+
+def test_s22_moved_media_copy_stays_proven_end_to_end(gate_fakes, zernio, key):
+    from services.social_gate_db import get_db
+    path, pid = _submitted(gate_fakes)
+    db = get_db()
+    orig = zernio.posts[pid]["mediaItems"][0]["url"]
+    sha = db.upload_sha(orig)
+    assert sha
+    db.record_upload("https://media.zernio.com/temp/" + _NAME, sha, H.NOW)
+    zernio.posts[pid]["mediaItems"][0]["url"] = "https://media.zernio.com/media/" + _NAME
+    zernio.posts[pid]["metadata"] = {"usageCounted": True, "approvalRequestedBy": ARB}
+    assert H.approve(key, H.ref_of(path))["released"] is True
+    assert C.run_checker(H.NOW)["pulled_back"] == []

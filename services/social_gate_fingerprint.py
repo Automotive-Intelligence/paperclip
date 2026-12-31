@@ -131,6 +131,10 @@ def _media(media: Iterable[Dict[str, Any]]) -> List[Dict[str, str]]:
     return out          # order kept: the order is what the platform shows
 
 
+_ZERNIO_MOVED_MEDIA = re.compile(r"https://media\.zernio\.com/media/(\d+_[0-9a-f]{16}_[A-Za-z0-9_.-]+)")
+_ZERNIO_TEMP_MEDIA = "https://media.zernio.com/temp/"
+
+
 def media_from_urls(media_items: Any, sha_for_url: Callable[[str], Optional[str]]
                     ) -> List[Dict[str, str]]:
     """mediaItems [{url, type}] -> [{type, sha256}] using the lock's own upload
@@ -144,6 +148,14 @@ def media_from_urls(media_items: Any, sha_for_url: Callable[[str], Optional[str]
         if not isinstance(m, dict) or not isinstance(m.get("url"), str):
             raise FingerprintError("mediaItems entry has no url")
         sha = sha_for_url(m["url"])
+        if not is_hex64(sha):
+            # Zernio moves an upload from /temp/ to /media/ when a post is created
+            # (first seen Dec 27, 2026: every post of the first auto-post batch).
+            # The name keeps Zernio's own time and random token, so the /temp/
+            # record of that exact name is the same upload. Only that one move, on
+            # Zernio's CDN host, is followed; anything else is still refused.
+            alias = _ZERNIO_MOVED_MEDIA.fullmatch(m["url"])
+            sha = sha_for_url(_ZERNIO_TEMP_MEDIA + alias.group(1)) if alias else None
         if not is_hex64(sha):
             raise FingerprintError("a media URL the lock did not upload and record (S2-2)")
         out.append({"type": m.get("type"), "sha256": sha})
