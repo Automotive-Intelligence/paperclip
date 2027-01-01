@@ -53,6 +53,10 @@ brands:
     voice: "restrained, diagnostic, anti-hype, operator-grounded; speaks to dealership GMs and dealers"
     # No Agent-Empire jargon (22 agents / 5 rivers / 3 live CRMs) -- translate to dealer value.
     themes_note: "dealer AI value: lead response, un-worked equity, vendor-guarantee scrutiny, time saved. Any vehicle in frame is a hard fail: whole or partial car, wheel, grille, badge, silhouette or outline, or a blurred car shape through glass. Show the dealership by its rooms (sales desk, F&I office, service write-up counter, key board), never by its cars. No circuit-board, neon or hologram 'AI' motifs. The free AI Reality Check is a 12-question self-assessment the dealer fills in. Never say or imply it reads, pulls or analyzes a CRM, DMS, lead logs or any store data."
+    # Dec 31: Iris's hook note (pattern interrupts, Kallaway method; research in
+    # marketing_deliverables/437). Injected into the writer's prompt after the
+    # Editorial focus. Brands without one are unchanged.
+    hook_note: "Use micro_story, self_test, contrarian_reason and specific_number. Examples of a first line: micro_story 'A lead form lands at 9:12 on a Friday night. Who in your store sees it first?'; self_test 'Pull one number this week: minutes from lead in to first human reply, last 90 days.'; contrarian_reason 'A vendor guarantee should slow you down, not speed you up.'; specific_number 'Twelve questions to answer before you sign the next AI contract.' (the AI Reality Check is a 12-question self-assessment; that is the only product number). For an odd_object picture, stay in the dealership's rooms at dusk, for example an hourglass on an empty F&I desk under the amber lamp. Never: any vehicle or car part in the picture, a hook that implies the Reality Check reads, pulls or measures store data, a dealer count or ROI figure, hype words, trade or job-site framing, circuit-board or neon 'AI' imagery, or year-end wording on or after January 1."
     # Dec 21: what the brand's approved reference pictures look like, in words, so the
     # writer's picture prompt matches them (the release reviewer compares against them).
     picture_look: "photographic and moody: a quiet dealership office or service counter at dusk or night, dark navy and deep blue with warm amber lamp light, soft glow and shallow depth of field, clean and modern, no people in focus"
@@ -73,6 +77,10 @@ brands:
     platforms: ["facebook", "instagram"]   # only FB+IG connected (live check confirms)
     voice: "plainspoken, trade-savvy, anti-hype, for home-service owners (HVAC, plumbing, electrical)"
     themes_note: "never-miss-a-call, after-hours booking, one-truck shops. Show the buyer's world (vans/ladders/phones), not a desk. No brand badges on vehicles."
+    # Dec 31: Iris's hook note (pattern interrupts, Kallaway method; research in
+    # marketing_deliverables/437). Injected into the writer's prompt after the
+    # Editorial focus. Brands without one are unchanged.
+    hook_note: "Use exact_situation, self_test, odd_object and before_after. Examples of a first line: exact_situation 'You're under a sink and the phone starts buzzing in your back pocket.'; self_test 'After 6 tonight, call your own shop line and listen to what a customer hears.'; odd_object 'That phone on the ladder step is your front desk.' with the picture of a phone lying face-up, screen dark, on the top step of a ladder in an open work van in late-afternoon sun; before_after 'Old way: the call hits voicemail and you call back at 7. New way: it gets answered while you finish the job.' Never: snow, ice, winter, freeze or cold-snap words or pictures unless the date makes them certain, 'slow month' or 'quiet January' (January is no-heat season for these trades), a number for how many calls a shop misses or how fast callers give up stated as fact (no approved figure exists, so ask it as a question), a price or answer-speed figure until it is in approved_facts, desks or offices, screens showing calls, or income promises."
     # Dec 30: Iris (Creative Director) ruled the brand look after 7 cold or winter
     # pictures were refused in one week.
     picture_look: "photographic, warm and practical: a home-service owner's working world by day, an open work van with ladders and tool bags, a garage workbench with hand tools and a phone lying face-up, clear late-afternoon sun, worn wood and steel with orange accents, never snow, ice or winter, no brand badges, no screens showing calls or bookings, no people's faces in focus"
@@ -95,6 +103,10 @@ brands:
     platforms: ["facebook", "instagram", "x"]
     voice: "full-service SMB marketing agency for the 380 corridor; practical, results-first; NOT faith-centered"
     themes_note: "SMB marketing: reporting clarity, stop-boosting-random-posts, local lead gen. Not churchy."
+    # Dec 31: Iris's hook note (pattern interrupts, Kallaway method; research in
+    # marketing_deliverables/437). Injected into the writer's prompt after the
+    # Editorial focus. Brands without one are unchanged.
+    hook_note: "Use contrarian_reason, self_test, exact_situation and, on X, broken_format. Examples of a first line: contrarian_reason 'Boosting the post with the most likes is a guess, not a plan.'; self_test 'Search for what you sell from a phone two miles away. Do you show up?'; exact_situation 'Your marketing report lands, you look at the total, and you close the tab.'; broken_format 'You did not open your shop to learn marketing.' as the whole post plus the CTA. For an odd_object picture, keep the bright window desk and put one out-of-place everyday object on it, for example a magnifying glass resting on a blank notebook page. Never: faith or church words or imagery, agency jargon or slick agency looks, a promised result (more leads, rankings, ROI), a claim about what local owners usually do, fear lines about lost revenue or bleeding budget, or dark, neon or shopfront pictures."
     picture_look: "photographic, bright and warm: a small marketing office by daylight, a tidy desk by a window, a notebook and a coffee mug, a meeting table with two chairs, natural wood, greens and soft white, friendly and grounded, never dark or neon, no shops or goods for sale"
     # Deep-link confirmed 2026-11-09: WD has no /free-sample route (404); the
     # free-sample ask lands on /contact (200). Never an invented deep-link, never

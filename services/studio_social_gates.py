@@ -9,7 +9,7 @@ like the laptop engine's independent-reviewer subagents:
   2. scrutineer_review(posts) -- adversarial copy editor: hook, no fabricated stats,
      CTA, compliance, craft. Returns fixed copy.
   3. conversion_review(posts) -- direct-response: one CTA per post matched to the
-     funnel stage, loss-framed hook, objection pre-answered.
+     funnel stage, the stake stated plainly, objection pre-answered.
 
 sanitize_em_dashes() is a DETERMINISTIC final guard so the "no em-dashes" rule can
 never ship broken because a model forgot.
@@ -76,15 +76,39 @@ def iris_review(image_bytes: bytes, brand_cfg: Dict[str, Any]) -> Dict[str, Any]
     return {"passed": bool(out.get("passed")), "reason": str(out.get("reason") or "")}
 
 
+# Every pass after the writer sees each post's date and hook, so it can't add a day
+# or season word that is false on the day the post goes out, and can't throw away the
+# interrupt the writer chose (Dec 31, Iris's HOOK_RULES in studio_social_generate).
+POST_DATE_RULE = (
+    "Each post goes out on its post_date, so any day, date, holiday or season words in "
+    "it must be true on that date.")
+KEEP_HOOK_AND_DATE = (
+    "KEEP THE HOOK AND THE DATE: " + POST_DATE_RULE + " Keep each post's first line and "
+    "the interrupt its hook_type names. Change the first line only to fix a rule it "
+    "breaks, and then keep the same hook_type. Never add alarm words, ALL CAPS, shock, "
+    "danger or fear.")
+
+
+def _with_date_and_hook(post: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    """Add the post's post_date and hook_type to what a pass sends, when the post has
+    them. Posts without them (old callers) send exactly what they sent before."""
+    for field in ("post_date", "hook_type"):
+        if post.get(field):
+            body[field] = post[field]
+    return body
+
+
 def _review_copy(posts: List[Dict[str, Any]], system: str, label: str) -> Dict[str, Any]:
     """Shared shape for the two copy gates: send the posts, get back fixed copy
     keyed by post key + platform, plus notes. On error the copy passes through
     unchanged (copy gates refine, they do not DROP posts)."""
     import json as _json
+    system = system + "\n\n" + KEEP_HOOK_AND_DATE
     user = ("Review and, where needed, rewrite this copy. Return ONLY JSON: "
             "{\"posts\": {\"<key>\": {\"<platform>\": \"fixed text\"}}, \"notes\": [\"...\"]}. "
             "Keep every key and platform present; return the original text if it needs no change.\n\n"
-            + _json.dumps([{"key": p["key"], "platforms": p["platforms"]} for p in posts]))
+            + _json.dumps([_with_date_and_hook(p, {"key": p["key"], "platforms": p["platforms"]})
+                           for p in posts]))
     try:
         out = llm_json(system, user, max_tokens=6000)
     except LLMError as e:
@@ -178,11 +202,13 @@ def fix_against_rules(posts: List[Dict[str, Any]], brand_cfg: Dict[str, Any]
             "You fix social posts for %s so they pass fixed rules. Voice: %s. Change only "
             "what the problems name. Remove a figure or claim you can't support; never "
             "swap in a new one. The only links allowed are in this list:\n%s\nNo em dashes."
+            "\n\n%s"
             % (brand_cfg.get("display_name", ""), brand_cfg.get("voice", ""),
-               "\n".join(f"- {c}" for c in brand_cfg.get("allowed_ctas") or []) or "(none)"))
-        ask = [{"key": p["key"], "platforms": {
+               "\n".join(f"- {c}" for c in brand_cfg.get("allowed_ctas") or []) or "(none)",
+               KEEP_HOOK_AND_DATE))
+        ask = [_with_date_and_hook(p, {"key": p["key"], "platforms": {
             pl: {"text": p["platforms"][pl], "problems": probs}
-            for pl, probs in bad[p["key"]].items()}} for p in posts if p["key"] in bad]
+            for pl, probs in bad[p["key"]].items()}}) for p in posts if p["key"] in bad]
         try:
             out = llm_json(system, "Return ONLY JSON: {\"posts\": {\"<key>\": {\"<platform>\": "
                            "\"fixed text\"}}}.\n\n" + _json.dumps(ask), max_tokens=6000)
@@ -212,7 +238,7 @@ def conversion_review(posts: List[Dict[str, Any]], brand_cfg: Dict[str, Any]) ->
                  if ctas else "  (none configured -- use no CTA beyond visiting the brand site)")
     system = (
         "You are the CONVERSION STRATEGIST (direct response) for %s. For each post: "
-        "ensure ONE CTA matched to the funnel stage, a loss-framed / stakes-first hook, "
+        "ensure ONE CTA matched to the funnel stage, the stake for the reader stated plainly, "
         "the top objection pre-answered, and friction removed. Lead with the stake, not "
         "a self-introduction. NO em-dashes. Keep the brand voice; rewrite only to lift "
         "response.\n\n"

@@ -37,7 +37,7 @@ from services.social_load_service import run_social_load
 from services.studio_social_gates import (
     conversion_review, fix_against_rules, iris_review, sanitize_posts, scrutineer_review,
 )
-from services.studio_social_generate import generate_posts
+from services.studio_social_generate import UNTAGGED, generate_posts
 from services.studio_social_publish import build_jobs, resolve_accounts
 
 logger = logging.getLogger(__name__)
@@ -255,6 +255,12 @@ def schedule_brand(brand_cfg: dict, produced: Dict[str, Any], week_monday: str,
     template = str(brand_cfg.get("brand_template") or brand_cfg["business_key"])
     checks = _automated_checks(produced)
     media = produced.get("media_bytes") or {}
+    # hook_type rides at the packet's top level, for measuring hooks by type later.
+    # The fingerprint reads only road, brand, the zernio/export words, the slot and
+    # the images (social_gate_store.item_for), and the release rules' field allow-list
+    # covers only zernio.body and export (social_gate_rules.unread_fields), so this
+    # label changes neither any fingerprint nor what the rules must read.
+    hooks = {post["key"]: post.get("hook_type") or UNTAGGED for post in produced["kept"]}
     # MANUAL brands (social_mode: export) short-circuit BEFORE account resolution
     # and before any upload. Those two calls are the Zernio spend.
     if str(brand_cfg.get("social_mode") or "zernio").lower() == "export":
@@ -278,6 +284,7 @@ def schedule_brand(brand_cfg: dict, produced: Dict[str, Any], week_monday: str,
                 "export": {"pack": f"week-of-{week_monday}", "platform": it["platform"],
                            "text": it["text"], "first_comment": it.get("first_comment"),
                            "when": it["when"]},
+                "hook_type": hooks.get(it["key"], UNTAGGED),
                 "automated_checks": checks}, images, template))
         return {"scheduled": [], "skips": skips, "held": False, "ok": True,
                 "drafted": len(paths), "packets": paths, "counts": {"drafted": len(paths)}}
@@ -319,6 +326,7 @@ def schedule_brand(brand_cfg: dict, produced: Dict[str, Any], week_monday: str,
             "item_id": iid, "road": "zernio", "brand": brand_key,
             "brand_display": brand_cfg["display_name"], "week": week_monday,
             "zernio": {"profile_id": profile_id, "body": final_zernio_body(pj, i)},
+            "hook_type": hooks.get(post_key, UNTAGGED),
             "automated_checks": checks}, images, template))
     if not paths:
         return {"scheduled": [], "skips": skips, "counts": summary.get("counts", {}),
