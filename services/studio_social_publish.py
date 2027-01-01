@@ -78,6 +78,17 @@ def week_day_offsets(count: int) -> List[int]:
     return sorted(pool[:max(1, count)])
 
 
+def _post_day(post: Dict[str, Any], monday, offsets: List[int], i: int) -> str:
+    """The ISO day a post goes out. A post carrying post_date (set by generate_posts
+    from the same week_day_offsets grid, and told to the writer as that post's date)
+    goes out on exactly that date, even when other posts in the batch were dropped, so
+    its time words stay true. A post without one keeps the positional spread."""
+    from datetime import timedelta
+    if post.get("post_date"):
+        return str(post["post_date"])
+    return (monday + timedelta(days=offsets[i % len(offsets)])).isoformat()
+
+
 def first_comment_for(brand_cfg: Dict[str, Any], index: int) -> str:
     """Deterministic first comment for first_comment_cta brands: one allowed CTA
     (rotated by post index) + the parent-brand attribution line. Empty if none."""
@@ -110,7 +121,7 @@ def build_jobs(
     y, m, d = (int(x) for x in week_monday.split("-"))
     monday = date(y, m, d)
     for i, post in enumerate(posts):
-        day = (monday + timedelta(days=offsets[i % len(offsets)])).isoformat()
+        day = _post_day(post, monday, offsets, i)
         media = [media_by_key[post["key"]]] if media_by_key.get(post["key"]) else []
         for conf_plat, text in post["platforms"].items():
             zplat = _PLATFORM_TO_ZERNIO.get(conf_plat, conf_plat)
@@ -165,7 +176,7 @@ def build_export_items(
     y, m, d = (int(x) for x in week_monday.split("-"))
     monday = date(y, m, d)
     for i, post in enumerate(posts):
-        day = (monday + timedelta(days=offsets[i % len(offsets)])).isoformat()
+        day = _post_day(post, monday, offsets, i)
         for conf_plat, text in post["platforms"].items():
             zplat = _PLATFORM_TO_ZERNIO.get(conf_plat, conf_plat)
             if zplat == "twitter" and not x_within_limit(text):
