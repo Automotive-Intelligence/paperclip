@@ -9,6 +9,7 @@ import yaml
 from services import social_gate_rules as GR
 from services import social_gate_store as st
 from services import studio_social_engine as E
+from services import studio_social_gates as SG
 from services import studio_social_generate as G
 from services import studio_social_publish as P
 from tools.studio_publish import STAGGER
@@ -206,3 +207,91 @@ def test_fingerprint_of_an_existing_packet_is_unchanged_by_hook_type():
 def test_written_packet_fingerprint_matches_with_hook_type(gate_fakes):
     path = st.write_packet({**_ZPACKET, "hook_type": "micro_story"}, _IMG)
     assert st.load_item(path).fingerprint == st.packet_fingerprint(_ZPACKET, _IMG)
+
+
+# --------------------------------------------------------------------------- later passes
+# The scrutineer, conversion and rule-fix passes run after the writer. They now see each
+# post's date and hook, and are told to keep both.
+def _dated_posts(text="A lead form lands at 9:12 on a Friday night."):
+    return [{"key": "p1", "theme": "t", "hook_type": "odd_object", "post_date": "2027-01-04",
+             "platforms": {"linkedin": text, "x": "Fine words."}}]
+
+
+def _spy(reply):
+    calls = []
+
+    def fake(system, user, **kw):
+        calls.append((system, user))
+        return reply
+    return calls, fake
+
+
+def _sent(user):
+    import json
+    return json.loads(user[user.index("\n\n") + 2:])
+
+
+def test_keep_hook_and_date_rule_text():
+    rule = SG.KEEP_HOOK_AND_DATE
+    assert SG.POST_DATE_RULE in rule
+    for words in ("post_date", "day, date, holiday or season", "first line", "hook_type",
+                  "same hook_type", "alarm words, ALL CAPS, shock, danger or fear"):
+        assert words in rule
+    assert "\u2014" not in rule and "\u2013" not in rule
+
+
+def test_scrutineer_and_conversion_send_date_and_hook_and_the_rule():
+    for review in (SG.scrutineer_review, SG.conversion_review):
+        calls, fake = _spy({"posts": {}, "notes": []})
+        with mock.patch.object(SG, "llm_json", fake):
+            out = review(_dated_posts(), AVI)
+        assert len(calls) == 1
+        system, user = calls[0]
+        assert SG.KEEP_HOOK_AND_DATE in system
+        sent = _sent(user)
+        assert sent == [{"key": "p1", "platforms": _dated_posts()[0]["platforms"],
+                         "post_date": "2027-01-04", "hook_type": "odd_object"}]
+        assert out["posts"][0]["hook_type"] == "odd_object"
+        assert out["posts"][0]["post_date"] == "2027-01-04"
+
+
+def test_conversion_asks_for_the_stake_without_fear():
+    calls, fake = _spy({"posts": {}, "notes": []})
+    with mock.patch.object(SG, "llm_json", fake):
+        SG.conversion_review(_dated_posts(), AVI)
+    system = calls[0][0]
+    assert "loss-framed" not in system and "the stake for the reader stated plainly" in system
+
+
+def test_old_posts_without_date_or_hook_send_what_they_sent_before():
+    posts = [{"key": "p1", "platforms": {"x": "weak"}}]
+    calls, fake = _spy({"posts": {"p1": {"x": "strong"}}, "notes": []})
+    with mock.patch.object(SG, "llm_json", fake):
+        out = SG.scrutineer_review(posts, AVI)
+    assert _sent(calls[0][1]) == [{"key": "p1", "platforms": {"x": "weak"}}]
+    assert out["posts"][0]["platforms"]["x"] == "strong"
+
+
+def _avi_rules():
+    brands = yaml.safe_load(open(E._CFG_PATH, encoding="utf-8"))["brands"]
+    return {**brands["automotive_intelligence"], "brand_key": "automotive_intelligence"}
+
+
+def test_rule_fix_sends_date_and_hook_and_the_rule():
+    calls, fake = _spy({"posts": {"p1": {"linkedin": "Close more."}}})
+    with mock.patch.object(SG, "llm_json", fake):
+        out = SG.fix_against_rules(_dated_posts("Close 37% more."), _avi_rules())
+    assert len(calls) == 1 and out["dropped"] == []
+    system, user = calls[0]
+    assert SG.KEEP_HOOK_AND_DATE in system and SG.POST_DATE_RULE in system
+    sent = _sent(user)
+    assert sent[0]["post_date"] == "2027-01-04" and sent[0]["hook_type"] == "odd_object"
+    assert "37%" in sent[0]["platforms"]["linkedin"]["text"]
+
+
+def test_rule_fix_without_date_or_hook_sends_the_old_shape():
+    calls, fake = _spy({"posts": {"p1": {"linkedin": "Close more."}}})
+    posts = [{"key": "p1", "platforms": {"linkedin": "Close 37% more."}}]
+    with mock.patch.object(SG, "llm_json", fake):
+        SG.fix_against_rules(posts, _avi_rules())
+    assert set(_sent(calls[0][1])[0]) == {"key", "platforms"}
